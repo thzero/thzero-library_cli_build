@@ -1,5 +1,5 @@
 // import spawn from 'await-spawn';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 import NpmActionBuildService from './index.js';
 

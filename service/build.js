@@ -11,6 +11,8 @@ import Service from '@thzero/library_common_service/service/index.js';
 import PluginBuildService from './plugin/index.js';
 import ProcessBuildService from './process/index.js';
 
+import { buildSummary, describeFailure, formatSummary } from './utility/summary.js';
+
 class BuildService extends Service {
 	constructor() {
 		super();
@@ -40,7 +42,9 @@ class BuildService extends Service {
 
 	async process(correlationId, args) {
 		let buildLog = null;
-		
+		let response = null;
+		const startedAt = new Date();
+
 		try {
 			this._enforceNotNull('BuildService', 'process', args, 'args', correlationId);
 			this._enforceNotEmpty('BuildService', 'process', args.build, 'args.build', correlationId);
@@ -90,7 +94,7 @@ class BuildService extends Service {
 					this._info(`Filter '${args.filter.join(', ')}' matched ${matched} repo(s).`);
 				}
 
-				buildLog = new BuildLog(build, args);
+				buildLog = new BuildLog(build, args, startedAt);
 			}
 
 			const buildTypes = this._config.get('buildTypes');
@@ -127,7 +131,7 @@ class BuildService extends Service {
 				}
 			}
 
-			const response = await this._processRepos(correlationId, args, buildService, buildLog, buildLog.repos, 0);
+			response = await this._processRepos(correlationId, args, buildService, buildLog, buildLog.repos, 0);
 
 			for (const plugin of buildLog.pluginsAvailable)
 				await plugin.complete(correlationId, buildLog);
@@ -135,16 +139,36 @@ class BuildService extends Service {
 			return response;
 		}
 		catch (err) {
-			return this._error('BuildService', 'process', null, err, null, null, correlationId);
+			response = this._error('BuildService', 'process', null, err, null, null, correlationId);
+			return response;
 		}
 		finally {
 			this._logger.info2(`...building completed.`);
 			this._logger.info2('');
 
-			if (buildLog) {
-				delete buildLog.pluginsAvailable;
-				this._logger.info2('Build Log:\n' + JSON.stringify(buildLog, null, 2));
+			this._report(buildLog, response, startedAt, args);
+		}
+	}
+
+	// Prints the end of run summary. Never throws: it runs in a finally, and a
+	// reporting bug must not replace the build's own result.
+	_report(buildLog, response, startedAt, args) {
+		try {
+			if (!buildLog) {
+				// failed before the build was loaded, so there is nothing to count
+				buildLog = new BuildLog({ name: args && args.build ? args.build : null, repos: [] }, args || {}, startedAt);
+				buildLog.persist = false;
 			}
+
+			delete buildLog.pluginsAvailable;
+			buildLog.complete(response);
+			this._logger.debug('BuildService', 'process', 'buildLog', buildLog);
+
+			const output = formatSummary(buildLog.summary, { logFile: buildLog.persist ? buildLog.filePath : null });
+			this._logger.info2(output.text);
+		}
+		catch (err) {
+			this._logger.exception('BuildService', '_report', err);
 		}
 	}
 
@@ -276,7 +300,8 @@ class BuildService extends Service {
 		buildLog.add(repo.repo);
 		const response = await this._processExecuteRepo(correlationId, args, buildService, buildLog, LibraryCommonUtility.cloneDeep(repo), offset);
 		if (this._hasFailed(response)) {
-			buildLog.failure(repo.repo);
+			const failure = describeFailure(response);
+			buildLog.failure(repo.repo, failure.reason, failure.code, failure.source);
 			return response;
 		}
 
@@ -323,8 +348,10 @@ class BuildService extends Service {
 	}
 }
 
-class BuildLog {
-	constructor(build, args) {
+export class BuildLog {
+	static DIR = 'logs';
+
+	constructor(build, args, startedAt) {
 		this.id = LibraryCommonUtility.generateId();
 
 		this.args = args;
@@ -333,20 +360,48 @@ class BuildLog {
 		this.repos = build.repos;
 		this.repoResults = [];
 
+		this.startedAt = (startedAt ?? new Date()).toISOString();
+		this.completedAt = null;
+		this.durationMs = null;
+		this.result = null;
+		this.summary = null;
+
 		this.fileName = `${this.name}_${LibraryMomentUtility.getTimestamp()}.json`;
+		this.persist = true;
+	}
+
+	get filePath() {
+		return path.join(BuildLog.DIR, this.fileName);
 	}
 
 	add(name) {
 		this.repoResults.push({
-			name: name
+			name: name,
+			startedAt: new Date().toISOString()
 		});
+	}
+
+	// Closes the run: records the outcome and the summary, then saves.
+	complete(response) {
+		const now = new Date();
+		this.completedAt = now.toISOString();
+		this.durationMs = now.getTime() - Date.parse(this.startedAt);
+
+		const success = !!(response && response.success);
+		this.result = { success: success };
+		if (!success)
+			this.result.failure = describeFailure(response);
+
+		this.summary = buildSummary(this);
+		this.save();
+		return this.summary;
 	}
 
 	get(name) {
 		return this._find(name);
 	}
 
-	failure(name, reason, code) {
+	failure(name, reason, code, source) {
 		const repo = this._find(name);
 		if (!repo)
 			return;
@@ -354,18 +409,32 @@ class BuildLog {
 		repo.success = false;
 		repo.reason = reason;
 		repo.code = code;
+		if (LibraryCommonUtility.isNotNull(source))
+			repo.source = source;
+		this._finish(repo);
+
+		// the step that was running when the repo failed carries the reason too
+		const step = Array.isArray(repo.steps) ? repo.steps.findLast(l => l.completed !== true) : null;
+		if (step) {
+			step.failed = true;
+			if (!LibraryCommonUtility.isNotNull(step.reason) && LibraryCommonUtility.isNotNull(reason))
+				step.reason = reason;
+		}
 
 		this.save();
 	}
 
 	save() {
-		const dir = 'logs';
-		if (!fs.existsSync(dir))
-			fs.mkdirSync(dir);
+		if (!this.persist)
+			return;
+
+		if (!fs.existsSync(BuildLog.DIR))
+			fs.mkdirSync(BuildLog.DIR);
 
 		const temp = LibraryCommonUtility.cloneDeep(this);
 		delete temp.pluginsAvailable;
-		fs.writeFileSync(path.join(dir, this.fileName), JSON.stringify(temp));
+		delete temp.persist;
+		fs.writeFileSync(this.filePath, JSON.stringify(temp));
 	}
 
 	step(name, action) {
@@ -384,7 +453,8 @@ class BuildLog {
 		repo.steps.push({
 			action: action,
 			begun: true,
-			completed: false
+			completed: false,
+			startedAt: new Date().toISOString()
 		});
 
 		this.save();
@@ -404,8 +474,15 @@ class BuildLog {
 			return;
 
 		repo.success = true;
+		this._finish(repo);
 
 		this.save();
+	}
+
+	_finish(item) {
+		if (!item.startedAt)
+			return;
+		item.durationMs = Date.now() - Date.parse(item.startedAt);
 	}
 
 	_find(name) {
@@ -424,11 +501,15 @@ class BuildLog {
 		if (!repo)
 			throw Error(`Invalid repo '${name}'.`);
 
-		const step = repo.steps.find(l => l.action.toLowerCase() === action.toLowerCase());
+		// the latest step of that name, in case a build type repeats an action
+		const step = (repo.steps || []).findLast(l => l.action.toLowerCase() === action.toLowerCase());
 		if (!step)
 			throw Error(`Invalid step '${action}' for '${name}'.`);
 
 		step.completed = success;
+		if (!success)
+			step.failed = true;
+		this._finish(step);
 		if (LibraryCommonUtility.isNotNull(dirty))
 			step.dirty = dirty;
 		if (LibraryCommonUtility.isNotNull(reason))

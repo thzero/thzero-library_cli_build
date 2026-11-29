@@ -3,17 +3,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 import NpmActionBuildService from '../../service/action/npm/index.js';
+import PublishPackageNpmActionBuildService from '../../service/action/npm/publishPackage.js';
 
 import { logger, tempDir, writePackage } from '../helpers.js';
-
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function npm(args) {
 	return new Promise((resolve) => {
@@ -63,14 +58,10 @@ describe('npm registry version check', () => {
 describe('npm publish arguments', () => {
 	// '--access public' was passed as a single argv element, which npm ignores
 	// with "Unknown cli config". Scoped packages then default to restricted.
-	const argv = (() => {
-		const source = fs.readFileSync(path.join(root, 'service', 'action', 'npm', 'publishPackage.js'), 'utf8');
-		const match = source.match(/const child = spawn\('npm', \[([\s\S]*?)\]/);
-		return eval('[' + match[1] + ']');
-	})();
+	const argv = new PublishPackageNpmActionBuildService()._publishArgs;
 
 	it('passes the publish flags as separate arguments', () => {
-		assert.deepEqual(argv, ['publish', '.', '--access', 'public']);
+		assert.deepEqual(argv, ['publish', '.', '--access', 'public', '--tag', 'latest']);
 	});
 
 	it('is understood by npm', async () => {
