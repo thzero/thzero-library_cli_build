@@ -46,8 +46,8 @@ class ActionBuildService extends Service {
 	}
 
 	_checkAction(correlationId, buildLog, action) {
-		this._enforceNotNull('ProcessBuildService', '_checkAction', buildLog, 'buildLog', correlationId);
-		this._enforceNotEmpty('ProcessBuildService', '_checkAction', action, 'action', correlationId);
+		this._enforceNotNull('ActionBuildService', '_checkAction', buildLog, 'buildLog', correlationId);
+		this._enforceNotEmpty('ActionBuildService', '_checkAction', action, 'action', correlationId);
 
 		if (!buildLog.buildType || !buildLog.buildType.actions)
 			return false;
@@ -85,9 +85,17 @@ class ActionBuildService extends Service {
 	}
 
 	_info(message, offset) {
-		offset = offset != null && offset != undefined ? offset : 0;
+		offset = offset ?? 0;
 		const spacer = Constants.LogSpacer.repeat(offset);
 		this._logger.info2(`${spacer}${message}`);
+	}
+
+	_infoDryRun(message, offset) {
+		this._info(`[dry run] ${message}`, offset);
+	}
+
+	_isDryRun(buildLog) {
+		return buildLog && buildLog.args && buildLog.args.dryRun === true;
 	}
 
 	get _prefix() {

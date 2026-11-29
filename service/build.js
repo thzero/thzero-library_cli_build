@@ -11,6 +11,8 @@ import Service from '@thzero/library_common_service/service/index.js';
 import PluginBuildService from './plugin/index.js';
 import ProcessBuildService from './process/index.js';
 
+import { buildSummary, describeFailure, formatSummary } from './utility/summary.js';
+
 class BuildService extends Service {
 	constructor() {
 		super();
@@ -40,13 +42,17 @@ class BuildService extends Service {
 
 	async process(correlationId, args) {
 		let buildLog = null;
-		
+		let response = null;
+		const startedAt = new Date();
+
 		try {
 			this._enforceNotNull('BuildService', 'process', args, 'args', correlationId);
 			this._enforceNotEmpty('BuildService', 'process', args.build, 'args.build', correlationId);
 
 			this._logger.info2('');
 			this._logger.info2(`building '${args.build}'...`);
+			if (args.dryRun === true)
+				this._logger.info2(`*** DRY RUN - no commits, pull requests, merges, or npm publishes will be performed. ***`);
 
 			let pathCwd = process.cwd();
 			if (!String.isNullOrEmpty(args.working)) {
@@ -65,11 +71,7 @@ class BuildService extends Service {
 			if (!fs.existsSync(pathCwd))
 				throw Error (`Working path '${pathCwd}' does not exist.`);
 
-			if (false) {
-				const build = null; // TODO: load from file
-				buildLog = new BuildLog(build, args);
-			}
-			else {
+			{
 				let builds;
 				const pathBuild = path.join(pathCwd, 'builds.json');
 				if (fs.existsSync(pathBuild)) {
@@ -82,7 +84,17 @@ class BuildService extends Service {
 				const build = builds.find(l => l.name.toLowerCase() === args.build.toLowerCase());
 				this._enforceNotNull('BuildService', 'process', build, 'build parameter', correlationId);
 				this._enforceNotNull('BuildService', 'process', build.repos, 'build.repos', correlationId);
-				buildLog = new BuildLog(build, args);
+
+				if (args.filter && (args.filter.length > 0)) {
+					build.repos = this._filterRepos(build.repos, args.filter.map(l => this._filterPattern(l)));
+					const matched = this._countRepos(build.repos);
+					if (matched === 0)
+						return this._error('BuildService', 'process', `No repos in build '${args.build}' match the filter '${args.filter.join(', ')}'.`, null, null, null, correlationId);
+
+					this._info(`Filter '${args.filter.join(', ')}' matched ${matched} repo(s).`);
+				}
+
+				buildLog = new BuildLog(build, args, startedAt);
 			}
 
 			const buildTypes = this._config.get('buildTypes');
@@ -119,7 +131,7 @@ class BuildService extends Service {
 				}
 			}
 
-			const response = await this._processRepos(correlationId, args, buildService, buildLog, buildLog.repos, 0);
+			response = await this._processRepos(correlationId, args, buildService, buildLog, buildLog.repos, 0);
 
 			for (const plugin of buildLog.pluginsAvailable)
 				await plugin.complete(correlationId, buildLog);
@@ -127,21 +139,41 @@ class BuildService extends Service {
 			return response;
 		}
 		catch (err) {
-			return this._error('BuildService', 'process', null, err, null, null, correlationId);
+			response = this._error('BuildService', 'process', null, err, null, null, correlationId);
+			return response;
 		}
 		finally {
 			this._logger.info2(`...building completed.`);
 			this._logger.info2('');
 
-			if (buildLog) {
-				delete buildLog.pluginsAvailable;
-				this._logger.info2('Build Log:\n' + JSON.stringify(buildLog, null, 2));
+			this._report(buildLog, response, startedAt, args);
+		}
+	}
+
+	// Prints the end of run summary. Never throws: it runs in a finally, and a
+	// reporting bug must not replace the build's own result.
+	_report(buildLog, response, startedAt, args) {
+		try {
+			if (!buildLog) {
+				// failed before the build was loaded, so there is nothing to count
+				buildLog = new BuildLog({ name: args && args.build ? args.build : null, repos: [] }, args || {}, startedAt);
+				buildLog.persist = false;
 			}
+
+			delete buildLog.pluginsAvailable;
+			buildLog.complete(response);
+			this._logger.debug('BuildService', 'process', 'buildLog', buildLog);
+
+			const output = formatSummary(buildLog.summary, { logFile: buildLog.persist ? buildLog.filePath : null });
+			this._logger.info2(output.text);
+		}
+		catch (err) {
+			this._logger.exception('BuildService', '_report', err);
 		}
 	}
 
 	_info(message, offset) {
-		offset = offset != null && offset != undefined ? offset : 0;
+		offset = offset ?? 0;
 		const spacer = Constants.LogSpacer.repeat(offset);
 		this._logger.info2(`${spacer}${message}`);
 	}
@@ -152,47 +184,129 @@ class BuildService extends Service {
 		this._enforceNotNull('BuildService', '_processRepos', buildLog, 'buildLog', correlationId);
 		this._enforceNotNull('BuildService', '_processRepos', repos, 'repos', correlationId);
 
+		const limit = this._parallelLimit(args);
+
 		let response;
-		for (const repo of repos) {
-			this._logger.debug('BuildService', '_processRepos', 'repo', repo, correlationId);
+		for (const batch of this._batchRepos(repos, limit)) {
+			if (batch.parallel && (batch.repos.length > 1)) {
+				this._info(`processing ${batch.repos.length} independent repos together.`, offset);
 
-			if (repo.repos) {
-				offset += 1;
-				const repoName = String.isNullOrEmpty(repo.repo) ? repo.name : repo.repo;
-				try {
-					// this._info('-----------', offset);
-					this._info(`processing repo '${repoName}'.`, offset);
+				const responses = await Promise.all(batch.repos.map(l =>
+					this._processRepo(correlationId, args, buildService, buildLog, l, offset)));
 
-					response = await this._processRepos(correlationId, args, buildService, buildLog, repo.repos, offset + 1);
-					if (this._hasFailed(response)) {
-						buildLog.failure(repoName, 'Unable to process');
-						return response;
-					}
-					continue;
-				}
-				finally {
-					this._info(`...processed repo '${repoName}'.`, offset);
-					// this._info('-----------\n', offset);
-				}
-			}
-
-			this._logger.debug('BuildService', '_processRepos', 'repo.repo', repo.repo, correlationId);
-			if (String.isNullOrEmpty(repo.repo)) {
-					buildLog.failure(repo.repo, 'Repo has invalid repo name');
+				response = responses.find(l => this._hasFailed(l));
+				if (response)
 					return response;
-				}
 
-			buildLog.add(repo.repo);
-			response = await this._processExecuteRepo(correlationId, args, buildService, buildLog, LibraryCommonUtility.cloneDeep(repo), offset);
-			if (this._hasFailed(response)) {
-				buildLog.failure(repo.repo);
-				return response;
+				continue;
 			}
 
-			buildLog.success(repo.repo);
+			response = await this._processRepo(correlationId, args, buildService, buildLog, batch.repos[0], offset);
+			if (this._hasFailed(response))
+				return response;
 		}
 
 		return this._success(correlationId);
+	}
+
+	// Consecutive leaf repos marked wait:false are declared independent of one
+	// another, so they can run together. A group, or anything the build waits
+	// on, is a barrier and runs on its own.
+	_countRepos(repos) {
+		let count = 0;
+		for (const repo of repos)
+			count += repo.repos ? this._countRepos(repo.repos) : 1;
+		return count;
+	}
+
+	// Prunes the repo tree down to the leaves matching a pattern, keeping a
+	// group only when something under it survives.
+	_filterRepos(repos, patterns) {
+		const results = [];
+		for (const repo of repos) {
+			if (repo.repos) {
+				const children = this._filterRepos(repo.repos, patterns);
+				if (children.length > 0)
+					results.push(Object.assign({}, repo, { repos: children }));
+				continue;
+			}
+
+			if (String.isNullOrEmpty(repo.repo))
+				continue;
+
+			const name = repo.repo.toLowerCase();
+			if (patterns.some(l => l.test(name)))
+				results.push(repo);
+		}
+		return results;
+	}
+
+	_filterPattern(filter) {
+		const escaped = filter.toLowerCase()
+			.split('*')
+			.map(l => l.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+			.join('.*');
+		return new RegExp('^' + escaped + '$');
+	}
+
+	_batchRepos(repos, limit) {
+		const batches = [];
+		for (const repo of repos) {
+			const parallel = (limit > 1) && !repo.repos && (repo.wait === false);
+			const last = batches.length > 0 ? batches[batches.length - 1] : null;
+
+			if (parallel && last && last.parallel && (last.repos.length < limit)) {
+				last.repos.push(repo);
+				continue;
+			}
+
+			batches.push({ parallel: parallel, repos: [repo] });
+		}
+		return batches;
+	}
+
+	_parallelLimit(args) {
+		return (args && args.parallel) ? args.parallel : 1;
+	}
+
+	async _processRepo(correlationId, args, buildService, buildLog, repo, offset) {
+		this._logger.debug('BuildService', '_processRepo', 'repo', repo, correlationId);
+
+		if (repo.repos) {
+			const repoName = String.isNullOrEmpty(repo.repo) ? repo.name : repo.repo;
+
+			// 'wait' is only read for a repo, never for the group around it.
+			if (LibraryCommonUtility.isNotNull(repo.wait))
+				this._info(`'wait' on the group '${repoName}' is ignored; it only applies to a repo.`, offset + 1);
+
+			try {
+				this._info(`processing repo '${repoName}'.`, offset + 1);
+
+				const response = await this._processRepos(correlationId, args, buildService, buildLog, repo.repos, offset + 2);
+				if (this._hasFailed(response))
+					buildLog.failure(repoName, 'Unable to process');
+
+				return response;
+			}
+			finally {
+				this._info(`...processed repo '${repoName}'.`, offset + 1);
+			}
+		}
+
+		this._logger.debug('BuildService', '_processRepo', 'repo.repo', repo.repo, correlationId);
+		if (String.isNullOrEmpty(repo.repo))
+			return this._error('BuildService', '_processRepo', `Repo '${!String.isNullOrEmpty(repo.name) ? repo.name : '<unnamed>'}' has an invalid repo name.`, null, null, null, correlationId);
+
+		buildLog.add(repo.repo);
+		const response = await this._processExecuteRepo(correlationId, args, buildService, buildLog, LibraryCommonUtility.cloneDeep(repo), offset);
+		if (this._hasFailed(response)) {
+			const failure = describeFailure(response);
+			buildLog.failure(repo.repo, failure.reason, failure.code, failure.source);
+			return response;
+		}
+
+		buildLog.success(repo.repo);
+		return response;
 	}
 
 	async _processExecuteRepo(correlationId, args, buildService, buildLog, repo, offset) {
@@ -224,8 +338,6 @@ class BuildService extends Service {
 			this._info(`repo working '${repo.repo}' package path: ${repo.pathPackage}`, offset);
 
 			repo.label = args.label;
-			repo.versionIncrement = args.versionIncrement;
-			repo.versionUpdate = args.versionUpdate;
 
 			return await buildService.process(LibraryCommonUtility.generateId(), buildLog, repo, offset + 1);
 		}
@@ -236,8 +348,10 @@ class BuildService extends Service {
 	}
 }
 
-class BuildLog {
-	constructor(build, args) {
+export class BuildLog {
+	static DIR = 'logs';
+
+	constructor(build, args, startedAt) {
 		this.id = LibraryCommonUtility.generateId();
 
 		this.args = args;
@@ -246,20 +360,48 @@ class BuildLog {
 		this.repos = build.repos;
 		this.repoResults = [];
 
+		this.startedAt = (startedAt ?? new Date()).toISOString();
+		this.completedAt = null;
+		this.durationMs = null;
+		this.result = null;
+		this.summary = null;
+
 		this.fileName = `${this.name}_${LibraryMomentUtility.getTimestamp()}.json`;
+		this.persist = true;
+	}
+
+	get filePath() {
+		return path.join(BuildLog.DIR, this.fileName);
 	}
 
 	add(name) {
 		this.repoResults.push({
-			name: name
+			name: name,
+			startedAt: new Date().toISOString()
 		});
+	}
+
+	// Closes the run: records the outcome and the summary, then saves.
+	complete(response) {
+		const now = new Date();
+		this.completedAt = now.toISOString();
+		this.durationMs = now.getTime() - Date.parse(this.startedAt);
+
+		const success = !!(response && response.success);
+		this.result = { success: success };
+		if (!success)
+			this.result.failure = describeFailure(response);
+
+		this.summary = buildSummary(this);
+		this.save();
+		return this.summary;
 	}
 
 	get(name) {
 		return this._find(name);
 	}
 
-	failure(name, reason, code) {
+	failure(name, reason, code, source) {
 		const repo = this._find(name);
 		if (!repo)
 			return;
@@ -267,18 +409,32 @@ class BuildLog {
 		repo.success = false;
 		repo.reason = reason;
 		repo.code = code;
+		if (LibraryCommonUtility.isNotNull(source))
+			repo.source = source;
+		this._finish(repo);
+
+		// the step that was running when the repo failed carries the reason too
+		const step = Array.isArray(repo.steps) ? repo.steps.findLast(l => l.completed !== true) : null;
+		if (step) {
+			step.failed = true;
+			if (!LibraryCommonUtility.isNotNull(step.reason) && LibraryCommonUtility.isNotNull(reason))
+				step.reason = reason;
+		}
 
 		this.save();
 	}
 
 	save() {
-		const dir = 'logs';
-		if (!fs.existsSync(dir))
-			fs.mkdirSync(dir);
+		if (!this.persist)
+			return;
+
+		if (!fs.existsSync(BuildLog.DIR))
+			fs.mkdirSync(BuildLog.DIR);
 
 		const temp = LibraryCommonUtility.cloneDeep(this);
 		delete temp.pluginsAvailable;
-		fs.writeFileSync(path.join(dir, this.fileName), JSON.stringify(temp));
+		delete temp.persist;
+		fs.writeFileSync(this.filePath, JSON.stringify(temp));
 	}
 
 	step(name, action) {
@@ -297,7 +453,8 @@ class BuildLog {
 		repo.steps.push({
 			action: action,
 			begun: true,
-			completed: false
+			completed: false,
+			startedAt: new Date().toISOString()
 		});
 
 		this.save();
@@ -317,8 +474,15 @@ class BuildLog {
 			return;
 
 		repo.success = true;
+		this._finish(repo);
 
 		this.save();
+	}
+
+	_finish(item) {
+		if (!item.startedAt)
+			return;
+		item.durationMs = Date.now() - Date.parse(item.startedAt);
 	}
 
 	_find(name) {
@@ -337,16 +501,20 @@ class BuildLog {
 		if (!repo)
 			throw Error(`Invalid repo '${name}'.`);
 
-		const step = repo.steps.find(l => l.action.toLowerCase() === action.toLowerCase());
+		// the latest step of that name, in case a build type repeats an action
+		const step = (repo.steps || []).findLast(l => l.action.toLowerCase() === action.toLowerCase());
 		if (!step)
 			throw Error(`Invalid step '${action}' for '${name}'.`);
 
 		step.completed = success;
-		if (dirty != null && dirty != undefined)
+		if (!success)
+			step.failed = true;
+		this._finish(step);
+		if (LibraryCommonUtility.isNotNull(dirty))
 			step.dirty = dirty;
-		if (reason != null && reason != undefined)
+		if (LibraryCommonUtility.isNotNull(reason))
 			step.reason = reason;
-		if (code != null && code != undefined)
+		if (LibraryCommonUtility.isNotNull(code))
 			step.code = code;
 
 		this.save();

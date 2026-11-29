@@ -1,5 +1,5 @@
 // import spawn from 'await-spawn';
-import spawn from 'cross-spawn';
+import { spawn } from 'cross-spawn';
 
 import NpmActionBuildService from './index.js';
 
@@ -23,7 +23,7 @@ class NpmFetchDependencyPublishActionBuildService extends NpmActionBuildService 
 			// 			NPM_TOKEN: this._token
 			// 		}
 			// 	});
-			await new Promise(async (resolve, reject) => {
+			await new Promise((resolve, reject) => {
 				const child = spawn('npm', [
 					'install',
 					'--production'

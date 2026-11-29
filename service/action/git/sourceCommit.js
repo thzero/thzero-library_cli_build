@@ -1,4 +1,4 @@
-import simpleGit from 'simple-git';
+import { simpleGit } from 'simple-git';
 
 import ActionBuildService from '../index.js';
 
@@ -12,11 +12,17 @@ class GitCommitSourceActionBuildService extends ActionBuildService {
 			baseDir: repo.path
 		});
 
+		if (this._isDryRun(buildLog)) {
+			const status = await git.status();
+			this._infoDryRun(`would commit ${status.files.length} file(s) with the label '${repo.label}' and push to the remote.`, offset);
+			for (const file of status.files)
+				this._infoDryRun(`${file.index}${file.working_dir} ${file.path}`, offset + 1);
+			return this._successResponse([], correlationId);
+		}
+
 		const results = [];
 
-		let result = await git.init();
-		results.push(result);
-		result = await git.add('.');
+		let result = await git.add('.');
 		results.push(result);
 		result = await git.commit(repo.label);
 		results.push(result);

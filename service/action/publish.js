@@ -28,7 +28,8 @@ class PublishActionBuildService extends ActionBuildService {
 	}
 
 	async _process(correlationId, buildLog, repo, offset) {
-		repo.pathPublish = path.join(buildLog.pathCwd, 'publish');
+		const pathPublishRoot = path.join(buildLog.pathCwd, 'publish');
+		repo.pathPublish = path.join(pathPublishRoot, repo.repo);
 
 		if (!this._checkAction(correlationId, buildLog, this.actionPublishOnly)) {
 			if (!repo.dirty) {
@@ -38,8 +39,16 @@ class PublishActionBuildService extends ActionBuildService {
 			}
 		}
 		
-		if (!fs.existsSync(repo.pathPublish))
-			fs.mkdirSync(repo.pathPublish);
+		if (this._isDryRun(buildLog)) {
+			const scope = !String.isNullOrEmpty(repo.scope) ? `${repo.scope}/` : '';
+			this._infoDryRun(`would publish '${scope}${repo.repo}@${this._packageVersion(repo)}' to npm.`, offset);
+			buildLog.step(repo.repo, this.actionPublish);
+			buildLog.stepSuccess(repo.repo, this.actionPublish, repo.dirty);
+			return this._success(correlationId);
+		}
+
+		if (!fs.existsSync(pathPublishRoot))
+			fs.mkdirSync(pathPublishRoot);
 
 		buildLog.step(repo.repo, this.actionPublishClone);
 		let response = await this._servicePublishCloneSource.process(correlationId, buildLog, repo, offset);
@@ -49,13 +58,18 @@ class PublishActionBuildService extends ActionBuildService {
 		}
 		buildLog.stepSuccess(repo.repo, this.actionPublishClone);
 
-		buildLog.step(repo.repo, this.actionPublishDependencyFetch);
-		response = await this._serviceDependencyFetchPublish.process(correlationId, buildLog, repo, offset);
-		if (!response.success) {
-			buildLog.stepFailure(repo.repo, this.actionPublishDependencyFetch);
-			return response;
+		// npm never ships node_modules in the tarball, so installing before a
+		// publish only matters when a repo has a prepare or prepack script. Build
+		// types that need it name the action explicitly.
+		if (this._checkAction(correlationId, buildLog, this.actionPublishDependencyFetch)) {
+			buildLog.step(repo.repo, this.actionPublishDependencyFetch);
+			response = await this._serviceDependencyFetchPublish.process(correlationId, buildLog, repo, offset);
+			if (!response.success) {
+				buildLog.stepFailure(repo.repo, this.actionPublishDependencyFetch);
+				return response;
+			}
+			buildLog.stepSuccess(repo.repo, this.actionPublishDependencyFetch);
 		}
-		buildLog.stepSuccess(repo.repo, this.actionPublishDependencyFetch);
 
 		buildLog.step(repo.repo, this.actionPublish);
 		response = await this._servicePackagePublish.process(correlationId, buildLog, repo, offset);
@@ -66,6 +80,16 @@ class PublishActionBuildService extends ActionBuildService {
 		buildLog.stepSuccess(repo.repo, this.actionPublish);
 
 		return this._success(correlationId);
+	}
+
+	_packageVersion(repo) {
+		try {
+			const packageJson = JSON.parse(fs.readFileSync(repo.pathPackage));
+			return packageJson.version;
+		}
+		catch (err) {
+			return '<unknown>';
+		}
 	}
 
 	get _prefix() {
