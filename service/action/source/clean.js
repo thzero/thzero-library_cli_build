@@ -12,7 +12,7 @@ class SourceCleanActionBuildService extends ActionBuildService {
 		const sourceRepoPath = repo.path;
 		if (fs.existsSync(sourceRepoPath)) {
 			this._info(`Cleaning source '${sourceRepoPath}'...`, offset);
-			fs.rmSync(sourceRepoPath, { recursive: true, force: true });
+			await fs.promises.rm(sourceRepoPath, { recursive: true, force: true });
 			this._info(`Clean source complete.`, offset);
 		}
 		else
@@ -21,7 +21,7 @@ class SourceCleanActionBuildService extends ActionBuildService {
 		const publishRepoPath = path.join(buildLog.pathCwd, 'publish', repo.repo);
 		if (fs.existsSync(publishRepoPath)) {
 			this._info(`Cleaning publish '${publishRepoPath}'...`, offset);
-			fs.rmSync(publishRepoPath, { recursive: true, force: true });
+			await fs.promises.rm(publishRepoPath, { recursive: true, force: true });
 			this._info(`Clean publish complete.`, offset);
 		}
 		else

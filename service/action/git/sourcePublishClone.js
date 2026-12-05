@@ -19,7 +19,7 @@ class GitPublishCloneSourceActionBuildService extends ActionBuildService {
 
 		let repository = repo.repo_url;
 		if (String.isNullOrEmpty(repository))
-			return this._error('GitPublishCloneSourceActionBuildService', '_process', `Empty repository url in package.json for '${repo.repo}', unable to perform a pull.`, null, null, null, correlationId);
+			return this._error('GitPublishCloneSourceActionBuildService', '_process', `No repo_url in builds.json for '${repo.repo}', unable to clone.`, null, null, null, correlationId);
 	
 		// Read only and discarded after the publish, so history is not needed.
 		const statusResults = await git.clone(repository, repo.pathPublish, ['--depth', '1']);

@@ -14,9 +14,9 @@ class GitCloneSourceActionBuildService extends ActionBuildService {
 
 		let repository = repo.repo_url;
 		if (String.isNullOrEmpty(repository))
-			return this._error('GitCloneSourceActionBuildService', '_process', `Empty repository url in package.json for '${repo.repo}', unable to perform a pull.`, null, null, null, correlationId);
+			return this._error('GitCloneSourceActionBuildService', '_process', `No repo_url in builds.json for '${repo.repo}', unable to clone.`, null, null, null, correlationId);
 	
-		const branch = !String.isNullOrEmpty(repo.branch) ? repo.branch : (!String.isNullOrEmpty(buildLog.args.branch) ? buildLog.args.branch : 'dev');
+		const branch = this._branchHead(buildLog, repo);
 		const options = ['--branch', branch];
 		const statusResults = await git.clone(repository, repo.path, options);
 		if (statusResults)

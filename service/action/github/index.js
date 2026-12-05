@@ -9,21 +9,23 @@ class GitHubSourceActionBuildService extends ActionBuildService {
 		this._octokit = null;
 	}
 
-	async init(injector) {
-		await super.init(injector);
+	// The client is made on first use rather than in init, so builds that never
+	// touch GitHub, such as a dependency check or a dry run, need no token.
+	_github() {
+		if (this._octokit)
+			return this._octokit;
 
 		const tokens = this._getTokens(null);
-		if (!tokens)
-			throw Error('Invalid tokens!');
-		let token = tokens.github;
+		const token = tokens ? tokens.github : null;
 		if (String.isNullOrEmpty(token))
-			throw Error('Invalid github token!');
-			
-		this._octokit = new Octokit({ auth: token });
-		if (!this._octokit)
-			throw Error('Invalid octokit!');
+			throw Error('No github token; set tokens.github in the config or the GITHUB_TOKEN environment variable.');
 
-		await this._octokit.request('GET /user');
+		this._octokit = new Octokit({ auth: token });
+		return this._octokit;
+	}
+
+	_request(route, params) {
+		return this._github().request(route, params);
 	}
 }
 

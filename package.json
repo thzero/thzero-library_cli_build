@@ -19,11 +19,20 @@
     "url": "https://github.com/thzero/library_cli_build/issues"
   },
   "homepage": "https://github.com/thzero/library_cli_build#readme",
+  "files": [
+    "boot/",
+    "config/default.json",
+    "config/custom-environment-variables.json",
+    "service/",
+    "constants.js",
+    "index.js"
+  ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "debug": "nodemon --experimental-specifier-resolution=node --nolazy --trace-uncaught index.js --build standard --label update",
+    "cli-update": "library-cli --updateversion --pi",
+    "debug": "nodemon --nolazy --trace-uncaught index.js --build default --type standard --label update",
     "start": "node --nolazy --trace-uncaught index.js --build default --type standard --label update",
     "start-copyright": "node --nolazy --trace-uncaught index.js --build default --type license --year 2026 --label copyright update",
     "start-dc": "node --nolazy --trace-uncaught index.js --build default --type dependencyCheck --label update",
@@ -44,15 +53,12 @@
     "@thzero/library_common_service": "^0.19",
     "@thzero/library_server_logger_pino": "^0.19",
     "@thzero/library_server_logger_winston": "^0.19",
-    "await-spawn": "^4.0.2",
     "config": "^5.0.1",
     "cross-spawn": "^8.0.0",
-    "github-api": "^3.4.0",
-    "isomorphic-unfetch": "^4.0.2",
     "minimist": "^1.2.8",
     "npm-check-updates": "^23.1.1",
     "pino-pretty": "^13.2.0",
-    "simple-git": "^4.1.0"
+    "simple-git": "^4.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,3 +1,5 @@
+import path from 'path';
+
 import ncu from 'npm-check-updates';
 
 import NcuActionBuildService from './index.js';
@@ -12,7 +14,14 @@ class NcuDependencyCheckActionBuildService extends NcuActionBuildService {
 			upgrade: false,
 			jsonUpgraded: false,
 			silent: false,
-			packageFile: repo.pathPackage
+			packageFile: repo.pathPackage,
+			// The libraries share most of their dependencies, so a check run looks
+			// each one up once instead of once per repo. Only the check caches: an
+			// update build publishes libraries partway through, and a cached
+			// lookup would hand the repos after them the version from before.
+			cache: true,
+			cacheFile: path.join(buildLog.pathCwd, '.ncu-cache.json'),
+			cacheExpiration: 30
 		};
 
 		if (repo.dependencyReject)

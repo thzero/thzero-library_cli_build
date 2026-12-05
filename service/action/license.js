@@ -15,17 +15,18 @@ class LicenseActionBuildService extends ActionBuildService {
 		
 		let year = !String.isNullOrEmpty(buildLog.args.year) ? parseInt(buildLog.args.year) : new Date().getFullYear();
 
-		const buffer = fs.readFileSync(pathLicense);
-		if (!buffer)
+		const license = await fs.promises.readFile(pathLicense, 'utf8');
+		if (String.isNullOrEmpty(license))
 			return this._success(correlationId);
-		
-		const regex = /([0-9]{4})-([0-9]{4})/gm;
-		const license = buffer.toString();
-		const license2 = license.replaceAll(regex, '$1-' + year);
+
+		// only the year range on a copyright line, not any other NNNN-NNNN in
+		// the text
+		const regex = /^(.*copyright.*?\b)([0-9]{4})-([0-9]{4})\b/gim;
+		const license2 = license.replaceAll(regex, '$1$2-' + year);
 		if (license === license2)
 			return this._success(correlationId);
 
-		fs.writeFileSync(pathLicense, license2);
+		await fs.promises.writeFile(pathLicense, license2);
 
 		this._info(`copyright updated to ${year}.`, offset);
 

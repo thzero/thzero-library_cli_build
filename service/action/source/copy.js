@@ -20,7 +20,7 @@ class SourceCopyActionBuildService extends ActionBuildService {
 		this._info(`Copying from '${sourceRepoPath}' to '${repo.path}'...`, offset);
 
 		const excluded = ['.git', 'node_modules'];
-		fs.cpSync(sourceRepoPath, repo.path, {
+		await fs.promises.cp(sourceRepoPath, repo.path, {
 			recursive: true,
 			filter: (src) => !excluded.some(e => src.split(path.sep).includes(e))
 		});

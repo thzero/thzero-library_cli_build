@@ -76,8 +76,23 @@ class ActionBuildService extends Service {
 		return buildLog.pluginsAvailable.filter(l => l.hasAction(correlationId, temp));
 	}
 
+	// The branch work happens on: the repo's own branch, then --branch, then
+	// dev. Clone, commit and the pull request all use it.
+	_branchHead(buildLog, repo) {
+		if (repo && !String.isNullOrEmpty(repo.branch))
+			return repo.branch;
+		if (buildLog && buildLog.args && !String.isNullOrEmpty(buildLog.args.branch))
+			return buildLog.args.branch;
+		return 'dev';
+	}
+
+	// The branch pull requests merge into: the repo's branchBase, then master.
+	_branchBase(repo) {
+		return (repo && !String.isNullOrEmpty(repo.branchBase)) ? repo.branchBase : 'master';
+	}
+
 	_getTokens(correlationId) {
-		return this._config.get('tokens');
+		return this._config.get('tokens', null);
 	}
 
 	async _process(correlationId, buildLog, repo, offset) {

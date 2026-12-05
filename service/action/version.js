@@ -15,9 +15,14 @@ class VersionActionBuildService extends ActionBuildService {
 		let packageJson = await fs.promises.readFile(repo.pathPackage);
 		packageJson = JSON.parse(packageJson);
 
-		let major = Number(packageJson.version_major || 0);
-		let minor = Number(packageJson.version_minor || 0);
-		let patch = Number(packageJson.version_patch || 0);
+		// The version_* fields win when present; a package without them falls
+		// back to its version string, so it is bumped rather than reset to 0.0.x.
+		const parsed = this._parseVersion(packageJson.version);
+		let major = this._segment(packageJson.version_major, parsed[0]);
+		let minor = this._segment(packageJson.version_minor, parsed[1]);
+		let patch = this._segment(packageJson.version_patch, parsed[2]);
+		if ([ major, minor, patch ].some(l => !Number.isInteger(l) || (l < 0)))
+			return this._error('VersionActionBuildService', '_process', `Invalid version in '${repo.pathPackage}'.`, null, null, null, correlationId);
 		const previous = `${major}.${minor}.${patch}`;
 
 		let pi = args.pi === true;
@@ -69,6 +74,19 @@ class VersionActionBuildService extends ActionBuildService {
 		repo.dirty = true;
 
 		return this._successResponse({ success: true, message: message }, correlationId);
+	}
+
+	// [major, minor, patch] from a 'x.y.z' string, ignoring any prerelease or
+	// build suffix; an empty array when there is no usable version.
+	_parseVersion(version) {
+		const match = /^\s*v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? ''));
+		return match ? [ Number(match[1]), Number(match[2]), Number(match[3]) ] : [];
+	}
+
+	_segment(value, fallback) {
+		if ((value === null) || (value === undefined) || (value === ''))
+			return fallback ?? 0;
+		return Number(value);
 	}
 
 	_date() {
