@@ -6,10 +6,13 @@ on:
 
 jobs:
   test:
-    # publish.yaml and build.yaml open the dev -> master PR as github-actions[bot]
-    # and merge it seconds later; they already ran npm test, so skip it here.
+    # publish.yaml opens the dev -> master PR as github-actions[bot]
+    # and merges it seconds later; it already ran npm test, so skip it here.
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
 
     strategy:
       matrix:
@@ -23,7 +26,7 @@ jobs:
         node-version: ${{ matrix.node-version }}
     - name: Node Dependencies
       run: |
-        npm install --no-package-lock
+        npm ci
     - name: Test
       run: |
         npm test

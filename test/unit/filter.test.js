@@ -122,3 +122,15 @@ describe('--filter argument', () => {
 		assert.match(out, /filter must be one or more/);
 	});
 });
+
+describe('repo name validation', () => {
+	it('accepts plain repo names', () => {
+		for (const name of [ 'library_common', 'library-cli', 'lib.v2', 'a' ])
+			assert.equal(BuildService.isValidRepoName(name), true, name);
+	});
+
+	it('rejects names that could escape the working folder', () => {
+		for (const name of [ '', null, undefined, '.', '..', '../x', 'a/b', 'a\\b', '/abs', 'C:\\x', 'a b' ])
+			assert.equal(BuildService.isValidRepoName(name), false, String(name));
+	});
+});

@@ -1,9 +1,10 @@
+import path from 'path';
+
 import ncu from 'npm-check-updates';
-import fs from 'fs';
 
-import ActionBuildService from '../index.js';
+import NcuActionBuildService from './index.js';
 
-class NcuDependencyCheckActionBuildService extends ActionBuildService {
+class NcuDependencyCheckActionBuildService extends NcuActionBuildService {
 	constructor() {
 		super();
 	}
@@ -13,7 +14,14 @@ class NcuDependencyCheckActionBuildService extends ActionBuildService {
 			upgrade: false,
 			jsonUpgraded: false,
 			silent: false,
-			packageFile: repo.pathPackage
+			packageFile: repo.pathPackage,
+			// The libraries share most of their dependencies, so a check run looks
+			// each one up once instead of once per repo. Only the check caches: an
+			// update build publishes libraries partway through, and a cached
+			// lookup would hand the repos after them the version from before.
+			cache: true,
+			cacheFile: path.join(buildLog.pathCwd, '.ncu-cache.json'),
+			cacheExpiration: 30
 		};
 
 		if (repo.dependencyReject)
@@ -32,44 +40,14 @@ class NcuDependencyCheckActionBuildService extends ActionBuildService {
 				repo.label = 'npm changes';
 			// repo.dirty = true;
 
-			let packageJs = fs.readFileSync(repo.pathPackage, 'utf8');
-			packageJs = JSON.parse(packageJs);
-			this._mapCurrentVersions(upgrades, packageJs);
+			this._mapCurrentVersions(upgrades, this._readPackage(repo));
 		}
 		else
 			this._info(`No NPM changes detected.`, offset + 1);
 
-		const plugins = this._getPluginsByStep(correlationId, buildLog);
-		if (plugins) {
-			for (const plugin of plugins) 
-				await plugin.process(correlationId, repo, upgrades);
-		}
+		await this._processPlugins(correlationId, buildLog, repo, upgrades);
 
 		return this._successResponse(upgraded, correlationId);
-	}
-
-	// ncu reports upgrades from every dependency section, so the current version
-	// has to be looked up in all of them - reading only 'dependencies' left every
-	// dev, peer and optional dependency without a current version, which the
-	// accumulate plugin then reported as 'none'.
-	_mapCurrentVersions(upgrades, packageJs) {
-		const sections = [ 'dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies' ];
-		let current;
-		for (const [key, value] of Object.entries(upgrades)) {
-			current = null;
-			for (const section of sections) {
-				if (packageJs[section] && packageJs[section][key]) {
-					current = packageJs[section][key];
-					break;
-				}
-			}
-			upgrades[key] = String.isNullOrEmpty(current) ? { upgrade: value } : { current: current, upgrade: value };
-		}
-		return upgrades;
-	}
-
-	get _prefix() {
-		return 'ncu';
 	}
 
 	get _step() {

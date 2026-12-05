@@ -17,6 +17,13 @@ jobs:
 
     if: github.actor == github.event.repository.owner.login
 
+    permissions:
+      contents: write
+      pull-requests: write
+
+    env:
+      LABEL: ${{ github.event.inputs.label }}
+
     strategy:
       matrix:
         node-version: [22.x]
@@ -24,7 +31,7 @@ jobs:
     steps:
     - name: Input
       run: |
-        echo label: ${{ github.event.inputs.label }}
+        echo "label: $LABEL"
     - uses: actions/checkout@v7
       with:
         ref: dev
@@ -35,7 +42,7 @@ jobs:
         registry-url: 'https://registry.npmjs.org'
     - name: Node Dependencies
       run: |
-        npm install --no-package-lock
+        npm ci
     - name: Test
       run: |
         npm test
@@ -47,41 +54,46 @@ jobs:
         npm run cli-update -- --silent
     - name: Git Check
       id: git-changes
-      if: success()
-      uses: UnicornGlobal/has-changes-action@v1.0.11
+      run: |
+        if [ -n "$(git status --porcelain)" ]; then
+          echo "changed=1" >> "$GITHUB_OUTPUT"
+        else
+          echo "changed=0" >> "$GITHUB_OUTPUT"
+        fi
     - name: Git Check Output
       run: |
         echo changed? ${{ steps.git-changes.outputs.changed }}
     - name: Git Commit Version
+      if: steps.git-changes.outputs.changed == '1'
       run: |
         git config --global user.name '${{ github.repository_owner }}'
         git config --global user.email '${{ github.repository_owner }}@users.noreply.github.com'
         git add .
-        git commit -m '${{ github.event.inputs.label }}'
+        git commit -m "$LABEL"
         git push
     - name: Requires Pull Request?
       run: |
         echo changed? ${{ steps.git-changes.outputs.changed }}
     - name: Pull Request
       id: pull-request
-      if: steps.git-changes.outputs.changed == true && success()
-      uses: repo-sync/pull-request@v2.12.1
+      if: steps.git-changes.outputs.changed == '1' && success()
+      uses: repo-sync/pull-request@7e79a9f5dc3ad0ce53138f01df2fad14a04831c5 # v2.12.1
       with:
         source_branch: dev
         destination_branch: master
         github_token: ${{ secrets.GITHUB_TOKEN }}
     - name: Pull Request Output
-      if: steps.git-changes.outputs.changed == true && success()
+      if: steps.git-changes.outputs.changed == '1' && success()
       run: |
         echo ${{ steps.pull-request.outputs.pr_url }}
         echo ${{ steps.pull-request.outputs.pr_number }}
     - name: Merge pull request
-      if: steps.git-changes.outputs.changed == true && steps.pull-request.outputs.pr_number > 0 && success()
-      uses: sudo-bot/action-pull-request-merge@v2
+      if: steps.git-changes.outputs.changed == '1' && steps.pull-request.outputs.pr_number > 0 && success()
+      uses: sudo-bot/action-pull-request-merge@53b588daa0c2e217534166cda8e68e9d6faaa685 # v2
       with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           number: ${{ steps.pull-request.outputs.pr_number }}
     - run: npm publish --access public
-      if: steps.git-changes.outputs.changed == 1 && success()
+      if: steps.git-changes.outputs.changed == '1' && success()
       env:
         NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

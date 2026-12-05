@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import fs from 'fs';
+import os from 'os';
+
 import Cli from '../../boot/cli.js';
 
 import { quiet } from '../helpers.js';
@@ -138,5 +141,49 @@ describe('cli arguments', () => {
 			assert.match(out, /--filter/);
 			assert.match(out, /--parallel/);
 		});
+	});
+});
+
+describe('cli version', () => {
+	// It read package.json from the current folder, so it showed whichever
+	// package the cli happened to be run from.
+	it('reports this package version whatever folder it runs from', async () => {
+		const expected = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+		const cwd = process.cwd();
+		process.chdir(os.tmpdir());
+		try {
+			const { cmd, out } = await run(['--version']);
+			assert.equal(cmd, 'version');
+			assert.ok(out.includes(`'${expected}'`), out);
+		}
+		finally {
+			process.chdir(cwd);
+		}
+	});
+});
+
+describe('cli version values', () => {
+	// `args.major || args.vma` turned an explicit 0 into undefined, and a major
+	// below 1 was rejected outright, so 0.x versions could not be set.
+	it('keeps an explicit zero major and minor', async () => {
+		const { ok, args } = await run(['--build', 'default', '--major', '0', '--minor', '0']);
+		assert.equal(ok, true);
+		assert.equal(args.major, 0);
+		assert.equal(args.minor, 0);
+	});
+
+	it('rejects a negative or fractional version', async () => {
+		// --major=-1, since minimist reads a bare -1 as a flag of its own
+		for (const flag of [ '--major=-1', '--major=1.5' ]) {
+			const { ok, out } = await run(['--build', 'default', flag]);
+			assert.equal(ok, false, flag);
+			assert.match(out, /whole number of 0 or more/);
+		}
+	});
+
+	it('rejects a version flag with no value', async () => {
+		const { ok, out } = await run(['--build', 'default', '--minor']);
+		assert.equal(ok, false);
+		assert.match(out, /minor requires a value/);
 	});
 });

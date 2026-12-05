@@ -1,8 +1,8 @@
 import ncu from 'npm-check-updates';
 
-import ActionBuildService from '../index.js';
+import NcuActionBuildService from './index.js';
 
-class NcuDependencyUpdateActionBuildService extends ActionBuildService {
+class NcuDependencyUpdateActionBuildService extends NcuActionBuildService {
 	constructor() {
 		super();
 	}
@@ -17,7 +17,11 @@ class NcuDependencyUpdateActionBuildService extends ActionBuildService {
 
 		if (repo.dependencyReject)
 			options.reject = repo.dependencyReject;
-			
+
+		// ncu rewrites the package file, so the versions being updated from have
+		// to be read before it runs
+		const packageJs = this._readPackage(repo);
+
 		let upgrades = await ncu(options);
 
 		this._logger.debug('NcuDependencyUpdateActionBuildService', '_process', 'upgrades', upgrades, correlationId);
@@ -30,15 +34,15 @@ class NcuDependencyUpdateActionBuildService extends ActionBuildService {
 			if (String.isNullOrEmpty(repo.label))
 				repo.label = 'npm changes';
 			repo.dirty = true;
+
+			this._mapCurrentVersions(upgrades, packageJs);
 		}
 		else
 			this._info(`No NPM changes detected.`, offset + 1);
 
-		return this._successResponse(upgraded, correlationId);
-	}
+		await this._processPlugins(correlationId, buildLog, repo, upgrades);
 
-	get _prefix() {
-		return 'ncu';
+		return this._successResponse(upgraded, correlationId);
 	}
 
 	get _step() {

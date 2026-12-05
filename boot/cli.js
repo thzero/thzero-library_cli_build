@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import minimist from 'minimist';
 
 import LibraryCommonUtility from '@thzero/library_common/utility/index.js';
@@ -43,9 +44,9 @@ library-cli-build <options>
 	--dryRun, --dr :: process the build without committing, merging, or publishing anything ::
 	--label, --l <label> ::
 	--source, --src <path> :: path to the source directory to copy from ::
-	--major, --vma <version> :: package major version to use ::
+	--major, --vma <version> :: package major version to use, 0 or more ::
 	--majorIncrement, --mai :: increment the package major version, resetting the minor and patch versions to 0 ::
-	--minor, --vmi <version> :: package minor version to use, minor default to 0 ::
+	--minor, --vmi <version> :: package minor version to use, 0 or more; left unchanged when omitted ::
 	--minorIncrement, --mi :: increment the package minor version, resetting the patch version to 0 ::
 	--filter, --fi <patterns> :: comma separated repo name patterns limiting the build to matching repos, '*' matches any sequence ::
 	--parallel, --par [count] :: run repos marked 'wait': false alongside their siblings, defaults to 4 at a time ::
@@ -83,36 +84,19 @@ library-cli-build <options>
 				if (LibraryCommonUtility.isNotNull(args.label) || LibraryCommonUtility.isNotNull(args.l))
 					this._args.label = args.label || args.l;
 
+				// ?? rather than ||, so an explicit 0 is kept; 0.x versions are common
 				if (LibraryCommonUtility.isNotNull(args.major) || LibraryCommonUtility.isNotNull(args.vma)) {
-					this._args.major = args.major || args.vma;
-					if (!String.isNullOrEmpty(this._args.major)) {
-						this._args.major = parseInt(this._args.major);
-						if (Number.isNaN(this._args.major)) {
-							console.log('See --help, major must be a number.');
-							return false;
-						}
-
-						if (this._args.major < 1) {
-							console.log(`See --help, major must be a number that is greater than 1.`);
-							return false;
-						}
-					}
+					const major = this._versionSegment(args.major ?? args.vma, 'major');
+					if (major === false)
+						return false;
+					this._args.major = major;
 				}
 
 				if (LibraryCommonUtility.isNotNull(args.minor) || LibraryCommonUtility.isNotNull(args.vmi)) {
-					this._args.minor = args.minor || args.vmi;
-					if (!String.isNullOrEmpty(this._args.minor)) {
-						this._args.minor = parseInt(this._args.minor);
-						if (Number.isNaN(this._args.minor)) {
-							console.log('See --help, minor must be a number.');
-							return false;
-						}
-
-						if (this._args.minor < 0) {
-							console.log(`See --help, minor must be a number that is greater than 0.`);
-							return false;
-						}
-					}
+					const minor = this._versionSegment(args.minor ?? args.vmi, 'minor');
+					if (minor === false)
+						return false;
+					this._args.minor = minor;
 				}
 
 				if (args.majorIncrement === true || args.mai === true)
@@ -202,11 +186,41 @@ library-cli-build <options>
 		return false;
 	}
 
+	// A whole number of 0 or more, or false after printing why not.
+	_versionSegment(value, name) {
+		if (value === true) {
+			console.log(`See --help, ${name} requires a value.`);
+			return false;
+		}
+
+		if (String.isNullOrEmpty(String(value ?? '')))
+			return undefined;
+
+		const number = Number(value);
+		if (Number.isNaN(number)) {
+			console.log(`See --help, ${name} must be a number.`);
+			return false;
+		}
+
+		if (!Number.isInteger(number) || (number < 0)) {
+			console.log(`See --help, ${name} must be a whole number of 0 or more.`);
+			return false;
+		}
+
+		return number;
+	}
+
+	// This package's own package.json, one folder up from boot/, so the
+	// version is right whatever folder the cli is run from.
+	static get packagePath() {
+		return path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
+	}
+
 	_version() {
-		const filePath = path.join(process.cwd(), 'package.json');
+		const filePath = Cli.packagePath;
 		const file = fs.readFileSync(filePath, 'utf8');
 		if (String.isNullOrEmpty(file))
-			throw Error('Invalid package.json file for versioning; expected in the <app root> folder.');
+			throw Error(`Invalid package.json file for versioning; expected at '${filePath}'.`);
 
 		const packageObj = JSON.parse(file);
 		if (!packageObj)

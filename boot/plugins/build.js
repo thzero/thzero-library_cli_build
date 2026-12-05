@@ -19,6 +19,7 @@ import SourceCopyActionBuildService from '../../service/action/source/copy.js';
 import VersionBuildActionService from '../../service/action/version.js';
 
 import DependencyOnlyAccumulatePluginService from '../../service/plugin/dependencyCheckAccumulate.js';
+import DependencyUpdateAccumulatePluginService from '../../service/plugin/dependencyUpdateAccumulate.js';
 
 import StandardProcessBuildService from '../../service/process/standard.js';
 
@@ -45,6 +46,9 @@ class BuildBootPlugin extends BootPlugin {
 		this._injectService(Constants.InjectorKeys.SERVICE_BUILD_ACTION_VERSION, new VersionBuildActionService());
 
 		let plugin = new DependencyOnlyAccumulatePluginService();
+		this._injectService('serviceBuildPlugin-' + plugin.tag, plugin);
+
+		plugin = new DependencyUpdateAccumulatePluginService();
 		this._injectService('serviceBuildPlugin-' + plugin.tag, plugin);
 	}
 }

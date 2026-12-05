@@ -36,9 +36,9 @@ library-cli-build <options>
 --dryRun, --dr :: process the build without committing, merging, or publishing anything ::
 --label, --l <label> ::
 --source, --src <path> :: path to the source directory to copy from ::
---major, --vma <version> :: package major version to use ::
+--major, --vma <version> :: package major version to use, 0 or more ::
 --majorIncrement, --mai :: increment the package major version, resetting the minor and patch versions to 0 ::
---minor, --vmi <version> :: package minor version to use, minor default to 0 ::
+--minor, --vmi <version> :: package minor version to use, 0 or more; left unchanged when omitted ::
 --minorIncrement, --mi :: increment the package minor version, resetting the patch version to 0 ::
 --filter, --fi <patterns> :: comma separated repo name patterns limiting the build to matching repos, '*' matches any sequence ::
 --parallel, --par [count] :: run repos marked 'wait': false alongside their siblings, defaults to 4 at a time ::
@@ -219,15 +219,15 @@ Each build type is composed of a set of named actions that are executed in seque
 
 | Action | Description |
 |--------|-------------|
-| `merge` | Creates a GitHub pull request for the current branch and automatically merges it. Only runs when the repo is marked dirty. If `wait` is set on the repo, the action waits up to a minute for the GitHub Actions run to appear and then polls it for up to ten minutes. |
+| `merge` | Creates a GitHub pull request from the repo's branch (`dev` by default) to its `branchBase` (`master` by default) and merges it. Only runs when the repo is marked dirty. If a pull request between the branches is already open, that one is merged instead. If `wait` is set on the repo, the merge waits for the workflow runs the pull request started (its tests): up to a minute for them to appear, then up to ten minutes for them to finish. The pull request is merged only when every run passes; otherwise it is left open and the build stops. |
 | `mergeOnly` | The same as `merge`, but runs regardless of dirty state. Requires `--label`, which becomes the pull request title. |
 
 ### NCU (npm-check-updates) Actions
 
 | Action | Description |
 |--------|-------------|
-| `dependencyCheck` | Checks each repo's `package.json` for available npm dependency upgrades without applying them. Results are passed to any configured plugins (e.g. `dependencyCheckAccumulate`). |
-| `dependencyUpdate` | Checks for and applies available npm dependency upgrades to `package.json`, then marks the repo as dirty for subsequent commit. |
+| `dependencyCheck` | Checks each repo's `package.json` for available npm dependency upgrades without applying them. Results are passed to any configured plugins (e.g. `dependencyCheckAccumulate`). Registry lookups are cached in `working/.ncu-cache.json` for 30 minutes, so a dependency shared by many repos is looked up once. |
+| `dependencyUpdate` | Checks for and applies available npm dependency upgrades to `package.json`, then marks the repo as dirty for subsequent commit. The updates applied are passed to any configured plugins (e.g. `dependencyUpdateAccumulate`). Never cached: a build publishes libraries partway through, and the repos after them must see the new versions. |
 
 ### Version Actions
 
@@ -248,7 +248,7 @@ Each build type is composed of a set of named actions that are executed in seque
 |--------|-------------|
 | `publish` | Clones the repo into the `publish/` working directory, fetches publish dependencies, and publishes the package to npm. Only runs when the repo is dirty or `publishOnly` is also active. |
 | `publishOnly` | Forces the publish action to run regardless of dirty state. |
-| `publishDependencyFetch` | Runs `npm install --production` in the publish clone before publishing. Off unless a build type names it: npm never ships `node_modules` in the tarball, so it only matters for a repo with a `prepare` or `prepack` script. |
+| `publishDependencyFetch` | Runs `npm install --omit=dev` in the publish clone before publishing. Off unless a build type names it: npm never ships `node_modules` in the tarball, so it only matters for a repo with a `prepare` or `prepack` script. |
 
 ## Build Types
 
@@ -266,6 +266,17 @@ A build type defines the ordered set of actions to execute for each repo. The fo
 
 Custom build types can be added to the `app.buildTypes` array in configuration by specifying a `tag` and an ordered list of `actions`.
 
+## Plugins
+
+A build type can list `plugins`, which collect results from its actions across every repo and report on them at the end of the run. Each plugin prints its report to the console and writes it as markdown to `<plugin>.md` in the working directory.
+
+| Plugin | Listens to | Description |
+|--------|------------|-------------|
+| `dependencyCheckAccumulate` | `dependencyCheck` | Reports the available dependency upgrades for each repo, used by the `dependencyCheck` build type. Writes `dependencyCheckAccumulate.md`. |
+| `dependencyUpdateAccumulate` | `dependencyUpdate` | Reports the dependency updates applied to each repo, used by the `standard` build type. Writes `dependencyUpdateAccumulate.md`. |
+
+Both reports open with whether anything breaks: 🟢 nothing breaks (patch and minor upgrades only), 🟡 only 0.x upgrades, which may break, or 🔴 major upgrades, listed with every repo they affect. Each repo's upgrades follow, then the totals with the version each dependency goes to.
+
 ## Configuration
 
 Configuration must be set up.  This involved a couple of steps:
@@ -280,9 +291,16 @@ Configuration must be set up.  This involved a couple of steps:
 ```
 "app": {
     "owner": "<github owner; required>",
-    "token": "<github token; required>"
+    "tokens": {
+        "github": "<github token; or the GITHUB_TOKEN environment variable>",
+        "npm": "<npm token; or the NPM_TOKEN environment variable>"
+    }
 }
 ```
+
+Each token is only read when an action first needs it: the GitHub token for `merge`, the npm token for `publish`. A dependency check or a `--dryRun` runs without either.
+
+Every run writes its log to `working/logs/<build>_<timestamp>.json`; the summary at the end of the run gives the path.
 
 #### Build Configuration
 
@@ -314,7 +332,8 @@ Each build label repo has the following format.
 {
   "repo": "<repo name>",
   "branch": "<branch name; optional, overrides args branch, defaults to 'dev'>",
+  "branchBase": "<branch pull requests merge into; optional, defaults to 'master'>",
   "dependencyReject": [ "<package names to exclude from dependency checks; optional>" ],
-  "wait": <true/false, whether to wait for the GitHub Actions workflow to complete after a merge; default is false>
+  "wait": <true/false, whether the merge waits for the pull request's workflow runs to pass first; also keeps the repo out of --parallel batches; default is false>
 }
 ```

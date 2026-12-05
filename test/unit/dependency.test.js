@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import { colorizeDiff, dependencyGroups, groupHeading, partChanged, stripRange } from '../../service/utility/version.js';
 import NcuDependencyCheckActionBuildService from '../../service/action/ncu/dependencyCheck.js';
+import NcuDependencyUpdateActionBuildService from '../../service/action/ncu/dependencyUpdate.js';
 import DependencyCheckAccumulatePluginBuildService from '../../service/plugin/dependencyCheckAccumulate.js';
+import DependencyUpdateAccumulatePluginBuildService from '../../service/plugin/dependencyUpdateAccumulate.js';
 
 import { logger } from '../helpers.js';
 
@@ -31,6 +33,27 @@ function withColor(fn) {
 	delete process.env.NO_COLOR;
 	try {
 		return fn();
+	}
+	finally {
+		if (force === undefined)
+			delete process.env.FORCE_COLOR;
+		else
+			process.env.FORCE_COLOR = force;
+		if (none === undefined)
+			delete process.env.NO_COLOR;
+		else
+			process.env.NO_COLOR = none;
+	}
+}
+
+// withColor for an async fn, holding the forced color until it settles.
+async function withColorAsync(fn) {
+	const force = process.env.FORCE_COLOR;
+	const none = process.env.NO_COLOR;
+	process.env.FORCE_COLOR = '1';
+	delete process.env.NO_COLOR;
+	try {
+		return await fn();
 	}
 	finally {
 		if (force === undefined)
@@ -107,15 +130,26 @@ describe('dependency check current versions', () => {
 	});
 });
 
+// Runs the accumulate plugin over the steps the way complete does, minus the
+// file write, and hands back what the console and the file each received.
+async function accumulate(steps, Plugin = DependencyCheckAccumulatePluginBuildService) {
+	const plugin = new Plugin();
+	plugin._logger = logger();
+	plugin._outputAccumulator = '';
+	plugin._outputAccumulatorPlain = '';
+	plugin._steps = steps;
+
+	await plugin._completeBefore('correlation', {});
+	for (const step of steps)
+		await plugin._completeItem('correlation', {}, step);
+	await plugin._completeAfter('correlation', {});
+
+	return { plugin: plugin, console: plugin._outputAccumulator, file: plugin._outputAccumulatorPlain };
+}
+
 describe('dependency check accumulate output', () => {
 	async function render(upgrades) {
-		const plugin = new DependencyCheckAccumulatePluginBuildService();
-		plugin._logger = logger();
-		plugin._outputAccumulator = '';
-		plugin._outputAccumulatorPlain = '';
-		await plugin._completeItem('correlation', {},
-			{ repo: 'library_client_vue3_vuetify3', repo_url: 'https://example.test/repo.git', upgrades: upgrades });
-		return { console: plugin._outputAccumulator, plain: plugin._outputAccumulatorPlain };
+		return accumulate([ { repo: 'library_client_vue3_vuetify3', repo_url: 'https://example.test/repo.git', upgrades: upgrades } ]);
 	}
 
 	it('reports the current version for a dev dependency instead of none', async () => {
@@ -126,22 +160,29 @@ describe('dependency check accumulate output', () => {
 		assert.ok(stripAnsi(output.console).includes('vue: ^3.5.42 -> ^3.5.43'));
 		assert.ok(stripAnsi(output.console).includes('eslint: ^9 -> ^10'));
 		assert.ok(!output.console.includes('none'));
+		assert.ok(output.file.includes('vue `^3.5.42` -> `^3.5.43`'));
+		assert.ok(output.file.includes('eslint `^9` -> `^10`'));
 	});
 
 	it('still reports none for a package that is not in the package file', async () => {
 		const output = await render(service()._mapCurrentVersions({ bogus: '^1.0.0' }, {}));
 		assert.ok(stripAnsi(output.console).includes('bogus: none -> ^1.0.0'));
+		assert.ok(output.file.includes('bogus `none` -> `^1.0.0`'));
 	});
 
-	// the accumulated output is also written to <tag>.txt, which must not pick
-	// up the escape codes that the console copy carries
+	// the file copy is markdown, which must not pick up the escape codes that
+	// the console copy carries
 	it('keeps the file copy free of color escapes', async () => {
-		const upgrades = service()._mapCurrentVersions({ vue: '^3.5.43' }, { dependencies: { vue: '^3.5.42' } });
+		const upgrades = service()._mapCurrentVersions({ vue: '^3.5.43', eslint: '^10' },
+			{ dependencies: { vue: '^3.5.42' }, devDependencies: { eslint: '^9' } });
 
-		const output = await render(upgrades);
-		assert.ok(!ANSI.test(output.plain), 'the file copy should have no escape codes');
-		assert.ok(output.plain.includes('vue: ^3.5.42 -> ^3.5.43'));
-		assert.equal(stripAnsi(output.console), output.plain);
+		const output = await withColorAsync(() => render(upgrades));
+		assert.ok(ANSI.test(output.console), 'the console copy should be colored');
+		assert.ok(!ANSI.test(output.file), 'the file copy should have no escape codes');
+	});
+
+	it('writes the file as markdown', () => {
+		assert.equal(new DependencyCheckAccumulatePluginBuildService()._outputExtension, 'md');
 	});
 });
 
@@ -281,24 +322,228 @@ describe('dependency check accumulate grouping', () => {
 			{ 'firebase-admin': '^14.5.0', eslint: '^10.12.0' },
 			{ dependencies: { 'firebase-admin': '^14.4.0' }, devDependencies: { eslint: '^9.39.5' } });
 
-		const plugin = new DependencyCheckAccumulatePluginBuildService();
-		plugin._logger = logger();
-		plugin._outputAccumulator = '';
-		plugin._outputAccumulatorPlain = '';
-		await plugin._completeItem('correlation', {},
-			{ repo: 'library_server_firebase', repo_url: 'https://example.test/repo.git', upgrades: upgrades });
+		const output = await accumulate([ { repo: 'library_server_firebase', repo_url: 'https://example.test/repo.git', upgrades: upgrades } ]);
 
-		assert.deepEqual(plugin._outputAccumulatorPlain.split('\n'), [
+		const consoleLines = stripAnsi(output.console).split('\n');
+		const start = consoleLines.indexOf('\tRepo: library_server_firebase');
+		assert.deepEqual(consoleLines.slice(start, start + 6), [
 			'\tRepo: library_server_firebase',
 			'\tRepo Url: https://example.test/repo.git',
 			'\t\tMinor   Backwards-compatible features',
 			'\t\t\tfirebase-admin: ^14.4.0 -> ^14.5.0 ',
 			'\t\tMajor   Potentially breaking API changes',
-			'\t\t\teslint: ^9.39.5 -> ^10.12.0 ',
-			''
+			'\t\t\teslint: ^9.39.5 -> ^10.12.0 '
+		]);
+
+		const fileLines = output.file.split('\n');
+		const repo = fileLines.indexOf('### [library_server_firebase](https://example.test/repo.git)');
+		assert.deepEqual(fileLines.slice(repo, repo + 3), [
+			'### [library_server_firebase](https://example.test/repo.git)',
+			'- 🟡 **Minor**: firebase-admin `^14.4.0` -> `^14.5.0`',
+			'- 🔴 **Major**: eslint `^9.39.5` -> `^10.12.0`'
 		]);
 
 		// counted regardless of which group they landed in
-		assert.deepEqual(plugin._totals, { 'firebase-admin': 1, eslint: 1 });
+		assert.deepEqual(output.plugin._totals, { 'firebase-admin': 1, eslint: 1 });
+	});
+
+	it('notes a repo that has nothing to upgrade', async () => {
+		const output = await accumulate([ { repo: 'library_cli', repo_url: '', upgrades: {} } ]);
+
+		const fileLines = output.file.split('\n');
+		const repo = fileLines.indexOf('### library_cli');
+		assert.deepEqual(fileLines.slice(repo, repo + 2), [ '### library_cli', '_No upgrades available._' ]);
+	});
+});
+
+describe('dependency check accumulate breaking changes', () => {
+	const steps = () => [
+		{ repo: 'repo_a', repo_url: 'a.git', upgrades: {
+			eslint: { current: '^9.39.5', upgrade: '^10.12.0' },
+			vue: { current: '^3.5.46', upgrade: '^3.5.47' } } },
+		{ repo: 'repo_b', repo_url: 'b.git', upgrades: {
+			eslint: { current: '^9.30.0', upgrade: '^10.12.0' },
+			nanoid: { current: '^0.4.0', upgrade: '^0.5.0' } } }
+	];
+
+	it('calls them out across repos at the end of the console output', async () => {
+		const output = await accumulate(steps());
+
+		const lines = stripAnsi(output.console).split('\n');
+		const start = lines.indexOf('🔴 Breaking Changes: 2');
+		assert.ok(start > 0);
+		assert.deepEqual(lines.slice(start, start + 9), [
+			'🔴 Breaking Changes: 2',
+			'\tMajor upgrades may break the API, review each before updating.',
+			'\tMajor   Potentially breaking API changes',
+			'\t\teslint',
+			'\t\t\trepo_a: ^9.39.5 -> ^10.12.0 ',
+			'\t\t\trepo_b: ^9.30.0 -> ^10.12.0 ',
+			'\tMajor version zero   Anything may change',
+			'\t\tnanoid',
+			'\t\t\trepo_b: ^0.4.0 -> ^0.5.0 '
+		]);
+	});
+
+	it('leads the markdown file with a red heading and lists them', async () => {
+		const output = await accumulate(steps());
+
+		assert.deepEqual(output.file.split('\n').slice(0, 12), [
+			'# Dependency Check Results',
+			'',
+			'## 🔴 Breaking Changes: 2',
+			'',
+			'> [!CAUTION]',
+			'> Major upgrades may break the API, review each before updating.',
+			'>',
+			'> - 🔴 **Major**: **eslint**',
+			'>   - repo_a: `^9.39.5` -> `^10.12.0`',
+			'>   - repo_b: `^9.30.0` -> `^10.12.0`',
+			'> - 🟣 **Major version zero**: **nanoid**',
+			'>   - repo_b: `^0.4.0` -> `^0.5.0`'
+		]);
+	});
+
+	it('ends the markdown file with the totals', async () => {
+		const output = await accumulate(steps());
+
+		const lines = output.file.split('\n');
+		const start = lines.indexOf('## Totals');
+		assert.deepEqual(lines.slice(start, start + 10), [
+			'## Totals',
+			'',
+			'- **Total:** 2',
+			'- **Total Upgrades:** 2',
+			'',
+			'| Dependency | Version | Repos |',
+			'| --- | --- | ---: |',
+			'| eslint | `^10.12.0` | 2 |',
+			'| vue | `^3.5.47` | 1 |',
+			'| nanoid | `^0.5.0` | 1 |'
+		]);
+	});
+
+	it('lists each version being updated to when the repos differ', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: { vue: { current: '^3.5.46', upgrade: '^3.5.47' } } },
+			{ repo: 'repo_b', repo_url: 'b.git', upgrades: { vue: { current: '^3.4.0', upgrade: '^3.5.47' } } },
+			{ repo: 'repo_c', repo_url: 'c.git', upgrades: { vue: { current: '~3.4.0', upgrade: '~3.4.38' } } } ]);
+
+		assert.ok(output.file.split('\n').includes('| vue | `^3.5.47`, `~3.4.38` | 3 |'));
+	});
+
+	it('is yellow when only 0.x upgrades may break', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: {
+				vue: { current: '^3.5.46', upgrade: '^3.5.47' },
+				nanoid: { current: '^0.4.0', upgrade: '^0.5.0' } } } ]);
+
+		const lines = stripAnsi(output.console).split('\n');
+		const start = lines.indexOf('🟡 Breaking Changes: Possible (1)');
+		assert.ok(start > 0);
+		assert.equal(lines[start + 1], '\tOnly 0.x upgrades, where any change may break.');
+
+		assert.deepEqual(output.file.split('\n').slice(2, 10), [
+			'## 🟡 Breaking Changes: Possible (1)',
+			'',
+			'> [!WARNING]',
+			'> Only 0.x upgrades, where any change may break.',
+			'>',
+			'> - 🟣 **Major version zero**: **nanoid**',
+			'>   - repo_a: `^0.4.0` -> `^0.5.0`',
+			''
+		]);
+	});
+
+	// minor upgrades are backwards-compatible, so they do not turn it yellow
+	it('is green when there are only patch and minor upgrades', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: {
+				vue: { current: '^3.5.46', upgrade: '^3.5.47' },
+				'vue-router': { current: '^5.5.3', upgrade: '^5.6.1' } } } ]);
+
+		const lines = stripAnsi(output.console).split('\n');
+		const start = lines.indexOf('🟢 Breaking Changes: None');
+		assert.ok(start > 0);
+		assert.equal(lines[start + 1], '\tEvery upgrade is a backwards-compatible patch or minor update.');
+
+		assert.deepEqual(output.file.split('\n').slice(2, 6), [
+			'## 🟢 Breaking Changes: None',
+			'',
+			'Every upgrade is a backwards-compatible patch or minor update.',
+			''
+		]);
+	});
+
+	it('is green and up to date when there is nothing to upgrade', async () => {
+		const output = await accumulate([ { repo: 'repo_a', repo_url: 'a.git', upgrades: {} } ]);
+
+		assert.deepEqual(output.file.split('\n').slice(2, 5), [
+			'## 🟢 Breaking Changes: None',
+			'',
+			'Everything is up to date.'
+		]);
+	});
+
+	it('counts only the repos that have something to upgrade', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: { vue: { current: '^3.5.46', upgrade: '^3.5.47' } } },
+			{ repo: 'repo_b', repo_url: 'b.git', upgrades: {} } ]);
+
+		const lines = output.file.split('\n');
+		assert.ok(lines.includes('- **Total:** 2'));
+		assert.ok(lines.includes('- **Total Upgrades:** 1'));
+	});
+});
+
+describe('dependency update accumulate', () => {
+	it('listens on the dependency update step and writes its own file', () => {
+		const plugin = new DependencyUpdateAccumulatePluginBuildService();
+		assert.equal(plugin.tag, 'dependencyUpdateAccumulate');
+		assert.ok(plugin.hasAction('correlation', 'dependency-update'));
+		assert.ok(!plugin.hasAction('correlation', 'dependency-check'));
+		assert.equal(plugin._outputExtension, 'md');
+	});
+
+	it('matches the step the update action hands its upgrades to', () => {
+		const action = new NcuDependencyUpdateActionBuildService();
+		assert.ok(new DependencyUpdateAccumulatePluginBuildService().hasAction('correlation', action._step));
+	});
+
+	it('reports the applied updates, breaking ones first', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: {
+				eslint: { current: '^9.39.5', upgrade: '^10.12.0' },
+				vue: { current: '^3.5.46', upgrade: '^3.5.47' } } },
+			{ repo: 'repo_b', repo_url: '', upgrades: {} } ], DependencyUpdateAccumulatePluginBuildService);
+
+		const lines = output.file.split('\n');
+		assert.deepEqual(lines.slice(0, 10), [
+			'# Dependency Update Results',
+			'',
+			'## 🔴 Breaking Changes: 1',
+			'',
+			'> [!CAUTION]',
+			'> Major updates were applied and may break the API, review each repo.',
+			'>',
+			'> - 🔴 **Major**: **eslint**',
+			'>   - repo_a: `^9.39.5` -> `^10.12.0`',
+			''
+		]);
+		assert.ok(lines.includes('- 🟢 **Patch**: vue `^3.5.46` -> `^3.5.47`'));
+		assert.deepEqual(lines.slice(lines.indexOf('### repo_b'), lines.indexOf('### repo_b') + 2), [ '### repo_b', '_No updates applied._' ]);
+		assert.ok(lines.includes('- **Total Updated:** 1'));
+
+		assert.ok(stripAnsi(output.console).split('\n').includes('Dependency Update Results'));
+	});
+
+	it('says nothing was updated when no repo changed', async () => {
+		const output = await accumulate([ { repo: 'repo_a', repo_url: 'a.git', upgrades: {} } ], DependencyUpdateAccumulatePluginBuildService);
+
+		assert.deepEqual(output.file.split('\n').slice(2, 5), [
+			'## 🟢 Breaking Changes: None',
+			'',
+			'Nothing was updated.'
+		]);
 	});
 });

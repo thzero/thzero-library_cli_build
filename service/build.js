@@ -21,6 +21,17 @@ class BuildService extends Service {
 		this._buildProcessors = [];
 	}
 
+	// The repo name becomes a folder under working/source and working/publish,
+	// which the clean action deletes recursively, so it must be a single plain
+	// path segment: no separators and nothing that resolves upward.
+	static isValidRepoName(name) {
+		if (String.isNullOrEmpty(name))
+			return false;
+		if ((name === '.') || (name === '..'))
+			return false;
+		return /^[A-Za-z0-9._-]+$/.test(name);
+	}
+
 	async init(injector) {
 		await super.init(injector);
 
@@ -95,6 +106,7 @@ class BuildService extends Service {
 				}
 
 				buildLog = new BuildLog(build, args, startedAt);
+				buildLog.logDir = path.join(pathCwd, BuildLog.DIR);
 			}
 
 			const buildTypes = this._config.get('buildTypes');
@@ -294,8 +306,8 @@ class BuildService extends Service {
 		}
 
 		this._logger.debug('BuildService', '_processRepo', 'repo.repo', repo.repo, correlationId);
-		if (String.isNullOrEmpty(repo.repo))
-			return this._error('BuildService', '_processRepo', `Repo '${!String.isNullOrEmpty(repo.name) ? repo.name : '<unnamed>'}' has an invalid repo name.`, null, null, null, correlationId);
+		if (!BuildService.isValidRepoName(repo.repo))
+			return this._error('BuildService', '_processRepo', `Repo '${!String.isNullOrEmpty(repo.repo) ? repo.repo : (!String.isNullOrEmpty(repo.name) ? repo.name : '<unnamed>')}' has an invalid repo name.`, null, null, null, correlationId);
 
 		buildLog.add(repo.repo);
 		const response = await this._processExecuteRepo(correlationId, args, buildService, buildLog, LibraryCommonUtility.cloneDeep(repo), offset);
@@ -367,11 +379,14 @@ export class BuildLog {
 		this.summary = null;
 
 		this.fileName = `${this.name}_${LibraryMomentUtility.getTimestamp()}.json`;
+		// working/logs once the working path is known, beside the rest of the
+		// build output; the current folder until then
+		this.logDir = BuildLog.DIR;
 		this.persist = true;
 	}
 
 	get filePath() {
-		return path.join(BuildLog.DIR, this.fileName);
+		return path.join(this.logDir, this.fileName);
 	}
 
 	add(name) {
@@ -379,6 +394,8 @@ export class BuildLog {
 			name: name,
 			startedAt: new Date().toISOString()
 		});
+
+		this.save();
 	}
 
 	// Closes the run: records the outcome and the summary, then saves.
@@ -424,16 +441,19 @@ export class BuildLog {
 		this.save();
 	}
 
+	// Saved when a repo starts, finishes or fails and when the run completes,
+	// not on every step: each save writes the whole log, so saving per step
+	// grew with the size of the build and blocked parallel repos.
 	save() {
 		if (!this.persist)
 			return;
 
-		if (!fs.existsSync(BuildLog.DIR))
-			fs.mkdirSync(BuildLog.DIR);
+		fs.mkdirSync(this.logDir, { recursive: true });
 
-		const temp = LibraryCommonUtility.cloneDeep(this);
-		delete temp.pluginsAvailable;
-		delete temp.persist;
+		// a shallow copy is enough to drop the fields that are not part of the
+		// log; pluginsAvailable holds live services and must never be serialized
+		// eslint-disable-next-line no-unused-vars
+		const { pluginsAvailable, persist, logDir, ...temp } = this;
 		fs.writeFileSync(this.filePath, JSON.stringify(temp));
 	}
 
@@ -456,8 +476,6 @@ export class BuildLog {
 			completed: false,
 			startedAt: new Date().toISOString()
 		});
-
-		this.save();
 	}
 
 	stepFailure(name, action, dirty, reason, code) {
@@ -516,8 +534,6 @@ export class BuildLog {
 			step.reason = reason;
 		if (LibraryCommonUtility.isNotNull(code))
 			step.code = code;
-
-		this.save();
 	}
 }
 

@@ -1,7 +1,7 @@
 import path from 'path';
 import fs from 'fs/promises';
 
-import fetch from 'isomorphic-unfetch';
+import { spawn } from 'cross-spawn';
 
 import ActionBuildService from '../index.js';
 
@@ -10,15 +10,19 @@ class NpmActionBuildService extends ActionBuildService {
 		super();
 	}
 
-	async init(injector) {
-		await super.init(injector);
+	// Read on first use rather than in init, so builds that never run npm, such
+	// as a dependency check or a dry run, need no token.
+	_npmToken() {
+		if (!String.isNullOrEmpty(this._token))
+			return this._token;
 
 		const tokens = this._getTokens(null);
-		if (!tokens)
-			throw Error('Invalid tokens!');
-		this._token = tokens.npm;
-		if (String.isNullOrEmpty(this._token))
-			throw Error('Invalid npm token!');
+		const token = tokens ? tokens.npm : null;
+		if (String.isNullOrEmpty(token))
+			throw Error('No npm token; set tokens.npm in the config or the NPM_TOKEN environment variable.');
+
+		this._token = token;
+		return this._token;
 	}
 
 	async _checkVersion(correlationId, repo, repPath, offset) {
@@ -31,7 +35,7 @@ class NpmActionBuildService extends ActionBuildService {
 		// The single version document is a couple of KB and answers the question
 		// with its status code; the full packument is hundreds of KB.
 		const endpoint = `https://registry.npmjs.org/${name}/${version}`;
-		const res = await fetch(endpoint);
+		const res = await fetch(endpoint, { signal: AbortSignal.timeout(this._registryTimeout) });
 		if (!res)
 			throw Error (`'${repo.repo}' issue accessing the npm registry.`);
 
@@ -44,6 +48,50 @@ class NpmActionBuildService extends ActionBuildService {
 		}
 
 		throw Error (`'${repo.repo}' issue accessing the npm registry; status ${res.status}.`);
+	}
+
+	get _registryTimeout() {
+		return 1000 * 30;
+	}
+
+	// npm is a node script that also needs the user's home, temp and config
+	// folders, so it gets the whole environment with the token added, not an
+	// environment holding only the token.
+	_npmEnv() {
+		return { ...process.env, NPM_TOKEN: this._npmToken() };
+	}
+
+	// Runs npm and resolves with { code, stdout, stderr } whatever the exit
+	// code; it rejects only when npm could not be started at all.
+	_spawnNpm(args, cwd) {
+		return new Promise((resolve, reject) => {
+			const child = spawn('npm', args, {
+				cwd: cwd,
+				env: this._npmEnv()
+			});
+
+			let stderr = '';
+			let stdout = '';
+			child.stdout.setEncoding('utf8');
+			child.stdout.on('data', (chunk) => {
+				stdout += chunk;
+			});
+
+			child.stderr.setEncoding('utf8');
+			child.stderr.on('data', (chunk) => {
+				stderr += chunk;
+			});
+			child.on('error', reject);
+			child.on('close', code => resolve({ code: code, stdout: stdout, stderr: stderr }));
+		});
+	}
+
+	_npmError(message, result) {
+		const err = Error(message);
+		err.code = result.code;
+		err.stderr = result.stderr;
+		err.stdout = result.stdout;
+		return err;
 	}
 
 	async _getVersion(correlationId, repo, repPath, offset) {
