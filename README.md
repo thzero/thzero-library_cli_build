@@ -227,7 +227,7 @@ Each build type is composed of a set of named actions that are executed in seque
 | Action | Description |
 |--------|-------------|
 | `dependencyCheck` | Checks each repo's `package.json` for available npm dependency upgrades without applying them. Results are passed to any configured plugins (e.g. `dependencyCheckAccumulate`). |
-| `dependencyUpdate` | Checks for and applies available npm dependency upgrades to `package.json`, then marks the repo as dirty for subsequent commit. |
+| `dependencyUpdate` | Checks for and applies available npm dependency upgrades to `package.json`, then marks the repo as dirty for subsequent commit. The updates applied are passed to any configured plugins (e.g. `dependencyUpdateAccumulate`). |
 
 ### Version Actions
 
@@ -265,6 +265,17 @@ A build type defines the ordered set of actions to execute for each repo. The fo
 | `versionOnly` | `clone` → `versionAlways` → `commit` → `merge` → `publish` | Bumps the version unconditionally, commits, merges, and publishes. |
 
 Custom build types can be added to the `app.buildTypes` array in configuration by specifying a `tag` and an ordered list of `actions`.
+
+## Plugins
+
+A build type can list `plugins`, which collect results from its actions across every repo and report on them at the end of the run. Each plugin prints its report to the console and writes it as markdown to `<plugin>.md` in the working directory.
+
+| Plugin | Listens to | Description |
+|--------|------------|-------------|
+| `dependencyCheckAccumulate` | `dependencyCheck` | Reports the available dependency upgrades for each repo, used by the `dependencyCheck` build type. Writes `dependencyCheckAccumulate.md`. |
+| `dependencyUpdateAccumulate` | `dependencyUpdate` | Reports the dependency updates applied to each repo, used by the `standard` build type. Writes `dependencyUpdateAccumulate.md`. |
+
+Both reports open with whether anything breaks: 🟢 nothing breaks (patch and minor upgrades only), 🟡 only 0.x upgrades, which may break, or 🔴 major upgrades, listed with every repo they affect. Each repo's upgrades follow, then the totals with the version each dependency goes to.
 
 ## Configuration
 

@@ -90,11 +90,26 @@ class PluginBuildService extends Service {
 		this._actions.push(action);
 	}
 
+	// The extension of the file _write produces, <tag>.<extension>.
+	get _outputExtension() {
+		return 'md';
+	}
+
 	// outputPlain is the same line without any coloring, for _write; when it is
 	// not supplied the line is assumed to be plain already.
 	_output(correlationId, output, outputPlain) {
+		this._outputConsole(correlationId, output);
+		this._outputFile(correlationId, outputPlain === null || outputPlain === undefined ? output : outputPlain);
+	}
+
+	// A line for the console only.
+	_outputConsole(correlationId, output) {
 		this._outputAccumulator += output + '\n';
-		this._outputAccumulatorPlain += (outputPlain === null || outputPlain === undefined ? output : outputPlain) + '\n';
+	}
+
+	// A line for the file only.
+	_outputFile(correlationId, output) {
+		this._outputAccumulatorPlain += output + '\n';
 	}
 
 	async _process(correlationId, repo, step, data) {
@@ -102,7 +117,7 @@ class PluginBuildService extends Service {
 	}
 
 	async _write(correlationId, buildLog, output) {
-		const pathOutput = path.join(buildLog.pathCwd, `${this.tag}.txt`);
+		const pathOutput = path.join(buildLog.pathCwd, `${this.tag}.${this._outputExtension}`);
 		await fs.writeFile(pathOutput, output);
 		this._logger.info2(`${this.tag} output is available in '${pathOutput}'.`);
 	}

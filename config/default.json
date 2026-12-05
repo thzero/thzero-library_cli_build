@@ -58,6 +58,9 @@
 					"commit",
 					"merge",
 					"publish"
+				],
+				"plugins": [
+					"dependencyUpdateAccumulate"
 				]
 			},
 			{
