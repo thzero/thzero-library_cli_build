@@ -1,11 +1,11 @@
 {
   "name": "@thzero/library_cli_build",
   "type": "module",
-  "version": "0.0.18",
+  "version": "0.0.19",
   "version_major": 0,
   "version_minor": 0,
-  "version_patch": 18,
-  "version_date": "10/03/2026",
+  "version_patch": 19,
+  "version_date": "12/05/2026",
   "description": "Build script",
   "author": "thZero",
   "author_url": "https://www.thzero.com",
@@ -58,6 +58,6 @@
     "@eslint/js": "^10.0.1",
     "@thzero/library_cli": "^0.18",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0"
+    "globals": "^17.15.0"
   }
 }
