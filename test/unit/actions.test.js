@@ -602,9 +602,25 @@ describe('npm publish outcomes', () => {
 	it('runs npm with the full environment plus the token', () => {
 		const instance = new PublishPackageNpmActionBuildService();
 		instance._token = 'secret';
-		const env = instance._npmEnv();
+		const env = instance._npmEnv({ token: true });
 		assert.equal(env.NPM_TOKEN, 'secret');
 		assert.equal(env.PATH ?? env.Path, process.env.PATH ?? process.env.Path);
+	});
+
+	it('passes the token only to the publish call', async () => {
+		const instance = new PublishPackageNpmActionBuildService();
+		instance._logger = logger();
+		instance._token = 'token';
+		instance._checkVersion = async () => ({ success: true });
+		const calls = [];
+		instance._spawnNpm = async (args, cwd, options) => {
+			calls.push({ args, options });
+			return { code: 0, stdout: '', stderr: '' };
+		};
+		assert.ok(Response.hasSucceeded(await instance._process('correlation', {}, repo(), 0)));
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].args[0], 'publish');
+		assert.equal(calls[0].options?.token, true);
 	});
 });
 
@@ -619,6 +635,53 @@ describe('npm dependency install', () => {
 	it('succeeds when npm install succeeds', async () => {
 		const response = await service({ code: 0, stdout: '', stderr: '' })._process('correlation', {}, { repo: 'fixture', pathPublish: '.' }, 0);
 		assert.ok(Response.hasSucceeded(response));
+	});
+
+	it('installs without dependency scripts and without the token', async () => {
+		const instance = new NpmFetchDependencyPublishActionBuildService();
+		instance._logger = logger();
+		const calls = [];
+		instance._spawnNpm = async (args, cwd, options) => {
+			calls.push({ args, options });
+			return { code: 0, stdout: '', stderr: '' };
+		};
+		assert.ok(Response.hasSucceeded(await instance._process('correlation', {}, { repo: 'fixture', pathPublish: '.' }, 0)));
+		assert.deepEqual(calls[0].args, [ 'install', '--omit=dev', '--ignore-scripts' ]);
+		assert.ok(!calls[0].options?.token);
+	});
+
+	it('removes credentials from the environment npm install gets', () => {
+		const saved = {};
+		const secrets = { NPM_TOKEN: 'npm_secret', GITHUB_TOKEN: 'ghp_secret', GH_TOKEN: 'gh_secret', NODE_AUTH_TOKEN: 'node_secret' };
+		for (const [ name, value ] of Object.entries(secrets)) {
+			saved[name] = process.env[name];
+			process.env[name] = value;
+		}
+		try {
+			const instance = new NpmFetchDependencyPublishActionBuildService();
+			instance._token = 'token';
+			const env = instance._npmEnv();
+			for (const name of Object.keys(secrets))
+				assert.equal(env[name], undefined, name);
+			assert.equal(env.PATH ?? env.Path, process.env.PATH ?? process.env.Path);
+
+			const publishEnv = instance._npmEnv({ token: true });
+			assert.equal(publishEnv.NPM_TOKEN, 'token');
+			assert.equal(publishEnv.GITHUB_TOKEN, undefined);
+		}
+		finally {
+			for (const [ name, value ] of Object.entries(saved)) {
+				if (value === undefined)
+					delete process.env[name];
+				else
+					process.env[name] = value;
+			}
+		}
+	});
+
+	it('runs npm install without an npm token configured', async () => {
+		const instance = new NpmFetchDependencyPublishActionBuildService();
+		assert.equal(instance._npmEnv().NPM_TOKEN, undefined);
 	});
 
 	// An E403 from npm install was reported as 'version already exists'.

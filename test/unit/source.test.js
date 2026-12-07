@@ -163,6 +163,6 @@ describe('tokens', () => {
 	it('reads the npm token from the config on first use', () => {
 		const instance = new PublishPackageNpmActionBuildService();
 		instance._config = config({ tokens: { npm: 'npm_x' } });
-		assert.equal(instance._npmEnv().NPM_TOKEN, 'npm_x');
+		assert.equal(instance._npmEnv({ token: true }).NPM_TOKEN, 'npm_x');
 	});
 });

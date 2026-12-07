@@ -10,6 +10,8 @@ class NpmActionBuildService extends ActionBuildService {
 		super();
 	}
 
+	static SecretEnv = [ 'GH_TOKEN', 'GITHUB_TOKEN', 'NODE_AUTH_TOKEN', 'NPM_TOKEN' ];
+
 	// Read on first use rather than in init, so builds that never run npm, such
 	// as a dependency check or a dry run, need no token.
 	_npmToken() {
@@ -55,19 +57,28 @@ class NpmActionBuildService extends ActionBuildService {
 	}
 
 	// npm is a node script that also needs the user's home, temp and config
-	// folders, so it gets the whole environment with the token added, not an
-	// environment holding only the token.
-	_npmEnv() {
-		return { ...process.env, NPM_TOKEN: this._npmToken() };
+	// folders, so it gets the whole environment, not an environment holding
+	// only the token. Credentials are removed from it, and NPM_TOKEN is added
+	// back only for the call that publishes.
+	_npmEnv(options) {
+		const env = { ...process.env };
+		for (const name of Object.keys(env)) {
+			if (NpmActionBuildService.SecretEnv.includes(name.toUpperCase()))
+				delete env[name];
+		}
+
+		if (options?.token)
+			env.NPM_TOKEN = this._npmToken();
+		return env;
 	}
 
 	// Runs npm and resolves with { code, stdout, stderr } whatever the exit
 	// code; it rejects only when npm could not be started at all.
-	_spawnNpm(args, cwd) {
+	_spawnNpm(args, cwd, options) {
 		return new Promise((resolve, reject) => {
 			const child = spawn('npm', args, {
 				cwd: cwd,
-				env: this._npmEnv()
+				env: this._npmEnv(options)
 			});
 
 			let stderr = '';
