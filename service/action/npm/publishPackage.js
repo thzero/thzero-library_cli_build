@@ -21,7 +21,7 @@ class PublishPackageNpmActionBuildService extends NpmActionBuildService {
 			const content = '//registry.npmjs.org/:_authToken=${NPM_TOKEN}';
 			await fs.writeFile(path.join(repo.pathPublish, '.npmrc'), content);
 
-			const result = await this._spawnNpm(this._publishArgs, repo.pathPublish);
+			const result = await this._spawnNpm(this._publishArgs, repo.pathPublish, { token: true });
 			if (result.code === 0) {
 				this._info(`...npm publishing request completed.`, offset);
 				return { success: true };
