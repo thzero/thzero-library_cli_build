@@ -41,6 +41,7 @@ library-cli-build <options>
 
 	--branch, --r <branch> :: name of a branch to be cloned, defaults to 'dev'
 	--build, --b <build label> :: name of the build to be processed :: required
+	--detailedExitCode, --dec :: on a dependency check, exit with 2, 3, or 4 by how risky the available upgrades are instead of 0 ::
 	--dryRun, --dr :: process the build without committing, merging, or publishing anything ::
 	--label, --l <label> ::
 	--source, --src <path> :: path to the source directory to copy from ::
@@ -116,6 +117,8 @@ library-cli-build <options>
 				}
 
 				this._args.dryRun = args.dryRun === true || args.dr === true;
+
+				this._args.detailedExitCode = args.detailedExitCode === true || args.dec === true;
 
 				if (LibraryCommonUtility.isNotNull(args.filter) || LibraryCommonUtility.isNotNull(args.fi)) {
 					let filter = args.filter || args.fi;

@@ -9,6 +9,10 @@ class DependencyUpdateAccumulatePluginBuildService extends DependencyCheckAccumu
 		return DependencyUpdateAccumulatePluginBuildService.TAG;
 	}
 
+	get _detailedExitCode() {
+		return false;
+	}
+
 	get _text() {
 		return {
 			title: 'Dependency Update Results',

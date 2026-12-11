@@ -33,6 +33,7 @@ library-cli-build <options>
 
 --branch, --r <branch> :: name of a branch to be cloned, defaults to 'dev'
 --build, --b <build label> :: name of the build specified in the configuration to be processed :: required
+--detailedExitCode, --dec :: on a dependency check, exit with 2, 3, or 4 by how risky the available upgrades are instead of 0 ::
 --dryRun, --dr :: process the build without committing, merging, or publishing anything ::
 --label, --l <label> ::
 --source, --src <path> :: path to the source directory to copy from ::
@@ -67,6 +68,22 @@ library-cli-build --version
 ```
 library-cli-build --build <build label> --type dependencyCheck
 ```
+
+By default a dependency check exits with `0` whether or not upgrades are available, and `1` when the build fails.  Adding `--detailedExitCode` lets a scheduler tell whether an update is needed, and how risky it is.  The codes follow the breaking changes status at the top of the report.
+
+```
+library-cli-build --build <build label> --type dependencyCheck --detailedExitCode
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Every repo is up to date. |
+| `1` | The build failed. |
+| `2` | 🟢 Upgrades are available, and every one is a backwards-compatible patch or minor update. |
+| `3` | 🟡 Upgrades are available, and the only ones that may break are 0.x packages, where any change, even a patch, may break. |
+| `4` | 🔴 Upgrades are available, and at least one is a major upgrade that may break the API. |
+
+A scheduler can run the update on `2` or `3`, and hold `4` for review.  The @thzero libraries are all 0.x, so holding on `3` would hold nearly every run that picks up one of them.
 
 ##### Patch Version Increment
 

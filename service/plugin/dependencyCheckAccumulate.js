@@ -15,11 +15,13 @@ const MARKDOWN_GROUPS = {
 
 // Whether anything breaks: red for a major upgrade, yellow when only 0.x
 // upgrades may break, green when nothing does. The alert is the markdown box
-// the breaking upgrades are listed in.
+// the breaking upgrades are listed in. The exit code is what a
+// --detailedExitCode check exits with when there are upgrades, so a scheduler
+// can update on green and hold the rest for review.
 const STATUSES = {
-	red: { marker: '🔴', alert: 'CAUTION' },
-	yellow: { marker: '🟡', alert: 'WARNING' },
-	green: { marker: '🟢' }
+	red: { marker: '🔴', alert: 'CAUTION', exitCode: 4 },
+	yellow: { marker: '🟡', alert: 'WARNING', exitCode: 3 },
+	green: { marker: '🟢', exitCode: 2 }
 };
 
 // The console gets the colored text report; the file is the same report as
@@ -77,7 +79,21 @@ class DependencyCheckAccumulatePluginBuildService extends PluginBuildService {
 		this._outputConsole(correlationId, '\n========================');
 
 		this._outputMarkdown(correlationId);
+
+		// Opt in only, like 'git diff --exit-code': lets a scheduler tell how
+		// risky the available upgrades are apart from 'up to date' (0) and a
+		// failed build (1, set by index.js), without a plain check reading as
+		// a failure.
+		if ((buildLog?.args?.detailedExitCode === true) && this._detailedExitCode && (this._totalUpgrades > 0))
+			process.exitCode = this._status().exitCode;
+
 		return this._success(correlationId);
+	}
+
+	// Whether --detailedExitCode applies; the update report turns it off since
+	// applied updates are not something a scheduler acts on.
+	get _detailedExitCode() {
+		return true;
 	}
 
 	async _completeBefore(correlationId, buildLog) {

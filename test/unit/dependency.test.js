@@ -132,20 +132,82 @@ describe('dependency check current versions', () => {
 
 // Runs the accumulate plugin over the steps the way complete does, minus the
 // file write, and hands back what the console and the file each received.
-async function accumulate(steps, Plugin = DependencyCheckAccumulatePluginBuildService) {
+// The exit code the plugin set is handed back too, and the process exit code
+// put back, so the test run itself does not exit with it.
+async function accumulate(steps, Plugin = DependencyCheckAccumulatePluginBuildService, args = {}) {
 	const plugin = new Plugin();
 	plugin._logger = logger();
 	plugin._outputAccumulator = '';
 	plugin._outputAccumulatorPlain = '';
 	plugin._steps = steps;
 
-	await plugin._completeBefore('correlation', {});
-	for (const step of steps)
-		await plugin._completeItem('correlation', {}, step);
-	await plugin._completeAfter('correlation', {});
+	const buildLog = { args: args };
+	const exitCode = process.exitCode;
+	process.exitCode = undefined;
+	let exitCodeSet;
+	try {
+		await plugin._completeBefore('correlation', buildLog);
+		for (const step of steps)
+			await plugin._completeItem('correlation', buildLog, step);
+		await plugin._completeAfter('correlation', buildLog);
+	}
+	finally {
+		exitCodeSet = process.exitCode;
+		process.exitCode = exitCode;
+	}
 
-	return { plugin: plugin, console: plugin._outputAccumulator, file: plugin._outputAccumulatorPlain };
+	return { plugin: plugin, console: plugin._outputAccumulator, file: plugin._outputAccumulatorPlain, exitCode: exitCodeSet };
 }
+
+describe('dependency check exit code', () => {
+	const UPGRADES = { vue: { current: '^3.5.46', upgrade: '^3.5.47' } };
+	const DETAILED = { detailedExitCode: true };
+
+	it('leaves the exit code alone with upgrades unless asked for', async () => {
+		const output = await accumulate([ { repo: 'repo_a', repo_url: 'a.git', upgrades: UPGRADES } ]);
+		assert.equal(output.exitCode, undefined);
+	});
+
+	it('exits with 2 when asked for and every upgrade is a patch or minor', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: UPGRADES },
+			{ repo: 'repo_b', repo_url: 'b.git', upgrades: { vite: { current: '^7.1.0', upgrade: '^7.2.0' } } },
+			{ repo: 'repo_c', repo_url: 'c.git', upgrades: {} } ], DependencyCheckAccumulatePluginBuildService, DETAILED);
+		assert.equal(output.exitCode, 2);
+	});
+
+	// any 0.x change may break, even a patch, so it is held like a 0.x minor
+	it('exits with 3 when asked for and the only breaking upgrades are 0.x', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: UPGRADES },
+			{ repo: 'repo_b', repo_url: 'b.git', upgrades: { '@thzero/library_common': { current: '^0.19.1', upgrade: '^0.19.2' } } } ],
+			DependencyCheckAccumulatePluginBuildService, DETAILED);
+		assert.equal(output.exitCode, 3);
+	});
+
+	it('exits with 4 when asked for and any upgrade is a major', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: UPGRADES },
+			{ repo: 'repo_b', repo_url: 'b.git', upgrades: {
+				'@thzero/library_common': { current: '^0.19.1', upgrade: '^0.20.0' },
+				eslint: { current: '^9.39.5', upgrade: '^10.12.0' } } } ],
+			DependencyCheckAccumulatePluginBuildService, DETAILED);
+		assert.equal(output.exitCode, 4);
+	});
+
+	it('leaves the exit code alone when asked for and everything is up to date', async () => {
+		const output = await accumulate([
+			{ repo: 'repo_a', repo_url: 'a.git', upgrades: {} },
+			{ repo: 'repo_b', repo_url: 'b.git' } ], DependencyCheckAccumulatePluginBuildService, DETAILED);
+		assert.equal(output.exitCode, undefined);
+	});
+
+	it('leaves the exit code alone for applied updates even when asked for', async () => {
+		const output = await accumulate([ { repo: 'repo_a', repo_url: 'a.git', upgrades: UPGRADES } ],
+			DependencyUpdateAccumulatePluginBuildService, DETAILED);
+		assert.equal(output.exitCode, undefined);
+	});
+});
 
 describe('dependency check accumulate output', () => {
 	async function render(upgrades) {

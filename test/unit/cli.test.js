@@ -101,6 +101,17 @@ describe('cli arguments', () => {
 		});
 	});
 
+	describe('detailed exit code', () => {
+		it('is off unless asked for', async () => {
+			assert.equal((await run(['--build', 'default'])).args.detailedExitCode, false);
+		});
+
+		it('accepts --detailedExitCode and its --dec alias', async () => {
+			assert.equal((await run(['--build', 'default', '--detailedExitCode'])).args.detailedExitCode, true);
+			assert.equal((await run(['--build', 'default', '--dec'])).args.detailedExitCode, true);
+		});
+	});
+
 	describe('parallel', () => {
 		it('is off unless asked for', async () => {
 			assert.equal((await run(['--build', 'default'])).args.parallel, undefined);
@@ -138,6 +149,7 @@ describe('cli arguments', () => {
 			assert.match(out, /--minorIncrement/);
 			assert.match(out, /--majorIncrement/);
 			assert.match(out, /--dryRun/);
+			assert.match(out, /--detailedExitCode/);
 			assert.match(out, /--filter/);
 			assert.match(out, /--parallel/);
 		});
