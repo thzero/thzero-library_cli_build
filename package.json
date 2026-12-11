@@ -1,11 +1,11 @@
 {
   "name": "@thzero/library_cli_build",
   "type": "module",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "version_major": 0,
   "version_minor": 0,
-  "version_patch": 19,
-  "version_date": "12/05/2026",
+  "version_patch": 20,
+  "version_date": "12/11/2026",
   "description": "Build script",
   "author": "thZero",
   "author_url": "https://www.thzero.com",
@@ -58,7 +58,7 @@
     "minimist": "^1.2.8",
     "npm-check-updates": "^23.1.1",
     "pino-pretty": "^13.2.0",
-    "simple-git": "^4.2.0"
+    "simple-git": "^4.3.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

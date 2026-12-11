@@ -1,0 +1,129 @@
+name: Daily Dependency Update
+
+# Checks every repo in the build for dependency upgrades, then runs the
+# standard build (update, version, commit, merge, publish) when the check
+# exits with 2 (patch and minor only) or 3 (0.x upgrades). A 4 (a major
+# upgrade) is held for review and fails the run so it gets noticed.
+#
+# Needs:
+#   secrets.ACCESS_TOKEN        PAT with contents and pull request write on every repo in the build
+#   secrets.NPM_TOKEN           npm token with publish rights on every package in the build
+#   vars.BUILDS_JSON            the contents of working/builds.json
+
+on:
+  schedule:
+    - cron: '0 9 * * *'   # 09:00 UTC daily
+  workflow_dispatch:
+    inputs:
+      dryRun:
+        description: 'Dry run the update, no commits, merges, or publishes'
+        type: boolean
+        default: true
+
+concurrency:
+  group: daily-dependency-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    if: github.repository_owner == 'thzero'
+
+    permissions:
+      contents: read
+
+    env:
+      BUILD: default
+      OWNER: ${{ github.repository_owner }}
+      GITHUB_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      LOGGING_PRETTIFY: 'false'
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: Initialize Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22.x
+        registry-url: 'https://registry.npmjs.org'
+        cache: npm
+
+    - name: Node Dependencies
+      run: |
+        npm ci
+
+    - name: Build Configuration
+      env:
+        BUILDS_JSON: ${{ vars.BUILDS_JSON }}
+      run: |
+        if [ -z "$BUILDS_JSON" ]; then
+          echo "::error::The BUILDS_JSON repository variable is not set."
+          exit 1
+        fi
+        if [ -z "$GITHUB_TOKEN" ] || [ -z "$NPM_TOKEN" ]; then
+          echo "::error::The ACCESS_TOKEN and NPM_TOKEN secrets must both be set."
+          exit 1
+        fi
+        mkdir -p working
+        printf '%s' "$BUILDS_JSON" > working/builds.json
+        node -e "JSON.parse(require('fs').readFileSync('working/builds.json', 'utf8'))"
+
+    # clone and push go through plain git against https://github.com/...
+    - name: Git Configuration
+      run: |
+        git config --global user.name "github-actions[bot]"
+        git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+
+    - name: Dependency Check
+      id: check
+      run: |
+        set +e
+        node index.js --build "$BUILD" --type dependencyCheck --label update --detailedExitCode
+        code=$?
+        set -e
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+        if [ -f working/dependencyCheckAccumulate.md ]; then
+          cat working/dependencyCheckAccumulate.md >> "$GITHUB_STEP_SUMMARY"
+        fi
+        case $code in
+          0) echo "Everything is up to date." ;;
+          2) echo "Patch and minor upgrades available, updating." ;;
+          3) echo "0.x upgrades available, updating." ;;
+          4) echo "::warning::Major upgrades available, holding the update for review." ;;
+          *) echo "::error::The dependency check failed with exit code $code."; exit $code ;;
+        esac
+
+    - name: Dependency Update
+      if: steps.check.outputs.code == '2' || steps.check.outputs.code == '3'
+      env:
+        DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dryRun && '--dryRun' || '' }}
+      run: |
+        node index.js --build "$BUILD" --type standard --label update $DRY_RUN
+        if [ -f working/dependencyUpdateAccumulate.md ]; then
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          cat working/dependencyUpdateAccumulate.md >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Build Logs
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: build-logs
+        path: |
+          working/logs/
+          working/*.md
+        if-no-files-found: ignore
+        retention-days: 30
+
+    # fails the run, so GitHub sends its failed workflow email
+    - name: Held For Review
+      if: steps.check.outputs.code == '4'
+      run: |
+        echo "::error::Major upgrades are available and were not applied. Review the report in the run summary, then run the update by hand."
+        exit 1
