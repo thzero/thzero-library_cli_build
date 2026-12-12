@@ -5,6 +5,14 @@ name: Daily Dependency Update
 # exits with 2 (patch and minor only) or 3 (0.x upgrades). A 4 (a major
 # upgrade) is held for review and fails the run so it gets noticed.
 #
+# A 2, 3, or 4 opens an issue in this repo (or comments on the open one with
+# the same title) so the owner is notified. Any other failure opens (or
+# comments on) a "Daily dependency update failed" issue. Issues are created
+# with the workflow's own token, so they are authored by github-actions[bot];
+# created with
+# ACCESS_TOKEN it would be authored by the owner, who is never notified of
+# their own activity.
+#
 # Needs:
 #   secrets.ACCESS_TOKEN        PAT with contents and pull request write on every repo in the build
 #   secrets.NPM_TOKEN           npm token with publish rights on every package in the build
@@ -33,6 +41,7 @@ jobs:
 
     permissions:
       contents: read
+      issues: write
 
     env:
       BUILD: default
@@ -110,6 +119,43 @@ jobs:
           cat working/dependencyUpdateAccumulate.md >> "$GITHUB_STEP_SUMMARY"
         fi
 
+    # GH_TOKEN overrides the job's GITHUB_TOKEN (the owner's PAT) for gh.
+    - name: Notify
+      if: steps.check.outputs.code == '2' || steps.check.outputs.code == '3' || steps.check.outputs.code == '4'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CODE: ${{ steps.check.outputs.code }}
+        DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dryRun && 'true' || 'false' }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        case $CODE in
+          2) title="Dependency update applied (patch and minor)" ;;
+          3) title="Dependency update applied (0.x upgrades)" ;;
+          4) title="Major dependency upgrades held for review" ;;
+        esac
+        if [ "$DRY_RUN" = "true" ] && [ "$CODE" != "4" ]; then
+          title="$title (dry run)"
+        fi
+        {
+          echo "cc @$OWNER"
+          echo
+          echo "Run: $RUN_URL"
+          echo
+          if [ -f working/dependencyCheckAccumulate.md ]; then
+            cat working/dependencyCheckAccumulate.md
+            echo
+          fi
+          if [ -f working/dependencyUpdateAccumulate.md ]; then
+            cat working/dependencyUpdateAccumulate.md
+          fi
+        } > "$RUNNER_TEMP/notify.md"
+        existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+        if [ -n "$existing" ]; then
+          gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/notify.md"
+        else
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/notify.md"
+        fi
+
     - name: Build Logs
       if: always()
       uses: actions/upload-artifact@v7
@@ -123,7 +169,33 @@ jobs:
 
     # fails the run, so GitHub sends its failed workflow email
     - name: Held For Review
+      id: held
       if: steps.check.outputs.code == '4'
       run: |
         echo "::error::Major upgrades are available and were not applied. Review the report in the run summary, then run the update by hand."
         exit 1
+
+    # any other failure; a 4 that only failed at Held For Review was already reported by Notify
+    - name: Notify Failure
+      if: failure() && steps.held.outcome != 'failure'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CODE: ${{ steps.check.outputs.code }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        title="Daily dependency update failed"
+        {
+          echo "cc @$OWNER"
+          echo
+          echo "Run: $RUN_URL"
+          echo
+          echo "Dependency check exit code: ${CODE:-not reached}"
+          echo
+          echo "See the run log and the build-logs artifact for details."
+        } > "$RUNNER_TEMP/notify-failure.md"
+        existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+        if [ -n "$existing" ]; then
+          gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/notify-failure.md"
+        else
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/notify-failure.md"
+        fi
