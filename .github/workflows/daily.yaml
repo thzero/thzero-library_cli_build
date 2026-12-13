@@ -5,8 +5,9 @@ name: Daily Dependency Update
 # exits with 2 (patch and minor only) or 3 (0.x upgrades). A 4 (a major
 # upgrade) is held for review and fails the run so it gets noticed.
 #
-# A 2, 3, or 4 opens an issue in this repo (or comments on the open one with
-# the same title) so the owner is notified. Any other failure opens (or
+# A 2 or 3 opens an issue in this repo so the owner is notified, then closes it,
+# since the update was applied. A 4 opens an issue (or comments on the open one
+# with the same title) that stays open for review. Any other failure opens (or
 # comments on) a "Daily dependency update failed" issue. Issues are created
 # with the workflow's own token, so they are authored by github-actions[bot];
 # created with
@@ -149,6 +150,13 @@ jobs:
             cat working/dependencyUpdateAccumulate.md
           fi
         } > "$RUNNER_TEMP/notify.md"
+        # a 2 or 3 was applied, so its issue is a record only: create it (which notifies) and close it
+        if [ "$CODE" != "4" ]; then
+          url=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/notify.md")
+          gh issue close "$url" --repo "$GITHUB_REPOSITORY" --reason completed
+          exit 0
+        fi
+        # a 4 needs review, so it stays open; later runs comment on it until it is closed
         existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
         if [ -n "$existing" ]; then
           gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/notify.md"
